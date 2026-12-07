@@ -33,8 +33,17 @@ import java.util.concurrent.atomic.AtomicInteger
  *   Java_io_github_lama072004_nocturne_NativeCore_nativeResume() -> String?
  *   Java_io_github_lama072004_nocturne_NativeCore_nativeSavePosition(positionMs: long)
  *   Java_io_github_lama072004_nocturne_NativeCore_nativeSetNetwork(kind: int)
- *   Java_io_github_lama072004_nocturne_NativeCore_nativeReportPlay(entryId: String, listenedMs: long)
+ *   Java_io_github_lama072004_nocturne_NativeCore_nativeReportPlay(entryId: String, listenedMs: long, durationMs: long, endedAtMs: long)
  *   Java_io_github_lama072004_nocturne_NativeCore_nativeNowPlaying(entryId: String)
+ *   Java_io_github_lama072004_nocturne_NativeCore_nativeTransition(entryId: String, wrapped: boolean) -> String?
+ *   Java_io_github_lama072004_nocturne_NativeCore_nativeAutoplay(entryId: String) -> String?
+ *   Java_io_github_lama072004_nocturne_NativeCore_nativeSyncSave(entryId: String, positionMs: long)
+ *   Java_io_github_lama072004_nocturne_NativeCore_nativeSetDeviceName(name: String)
+ *   Java_io_github_lama072004_nocturne_NativeCore_nativeStationStream(stationId: String) -> String?
+ *   Java_io_github_lama072004_nocturne_NativeCore_nativeRadioListen(stationId: String, stationName: String, secs: long, endedAtMs: long)
+ *   Java_io_github_lama072004_nocturne_NativeCore_nativeBackupExport(force: boolean) -> byte[]?
+ *   Java_io_github_lama072004_nocturne_NativeCore_nativeBackupCommit()
+ *   Java_io_github_lama072004_nocturne_NativeCore_nativeBackupRestore(data: byte[]) -> String?
  *
  * Alle Aufrufe gehen über die kleinen Hüllen unten ([ensureInit],
  * [streamUrl], [coverUrl], [browse], …). Sie fangen `UnsatisfiedLinkError` ab:
@@ -176,16 +185,42 @@ object NativeCore {
     fun resume(): String? =
         call("nativeResume", null) { nativeResume()?.takeIf { it.isNotBlank() } }
 
-    /** Schnell: darf auf dem Haupt-Thread laufen. */
+    /**
+     * Abspielbare Adresse eines Radiosenders als JSON `{"url":…,"hls":…}`
+     * (.m3u/.pls sind dann schon aufgelöst); `null` = unbekannt oder nicht
+     * erreichbar. Blockiert (Netz) -> nie auf dem Haupt-Thread.
+     */
+    fun stationStream(stationId: String): String? =
+        call("nativeStationStream", null) { nativeStationStream(stationId)?.takeIf { it.isNotBlank() } }
+
+    /**
+     * Gehörtes Radio speichern (nur Zeit mit wirklich laufendem Ton). Ein
+     * einzelner Datenbank-Eintrag – trotzdem NICHT auf dem Haupt-Thread: Eine
+     * laufende Wiederherstellung hält die Datenbank-Sperre sekundenlang
+     * (siehe `PlaybackService.dbWrites`).
+     */
+    fun radioListen(stationId: String, stationName: String, secs: Long, endedAtMs: Long) =
+        call("nativeRadioListen", Unit) { nativeRadioListen(stationId, stationName, secs, endedAtMs) }
+
+    /** Ein Datenbank-Eintrag; wie [radioListen] nicht auf dem Haupt-Thread. */
     fun savePosition(positionMs: Long) =
         call("nativeSavePosition", Unit) { nativeSavePosition(positionMs) }
 
     /** Schnell. [kind]: [NET_NONE], [NET_UNMETERED] oder [NET_METERED]. */
     fun setNetwork(kind: Int) = call("nativeSetNetwork", Unit) { nativeSetNetwork(kind) }
 
-    /** Titel wurde wirklich gehört. Blockiert evtl. (Netz) -> nur auf [executor]. */
-    fun reportPlay(entryId: String, listenedMs: Long) =
-        call("nativeReportPlay", Unit) { nativeReportPlay(entryId, listenedMs) }
+    /**
+     * Titel wurde wirklich gehört. Blockiert evtl. (Netz) -> nur auf [executor].
+     *
+     * [durationMs]: Länge laut Player (0 = unbekannt). Rust nimmt sie, wenn
+     * der Server keine Länge kennt – sonst zählte ein Titel ohne Server-
+     * länge nur über die 4-Minuten-Grenze (Review R-001).
+     * [endedAtMs]: `System.currentTimeMillis()` am Titelende. Der Verlauf
+     * bekommt diesen Zeitpunkt, nicht den der (späteren) Verarbeitung auf
+     * dem Netz-Thread – wichtig am Stichtag des Jahresrückblicks.
+     */
+    fun reportPlay(entryId: String, listenedMs: Long, durationMs: Long, endedAtMs: Long) =
+        call("nativeReportPlay", Unit) { nativeReportPlay(entryId, listenedMs, durationMs, endedAtMs) }
 
     /** "Läuft gerade" an den Server. Blockiert evtl. (Netz) -> nur auf [executor]. */
     fun nowPlaying(entryId: String) = call("nativeNowPlaying", Unit) { nativeNowPlaying(entryId) }
@@ -200,6 +235,27 @@ object NativeCore {
         call("nativeTransition", null) {
             nativeTransition(entryId, wrapped)?.takeIf { it.isNotBlank() }
         }
+
+    /**
+     * Autoplay (Roadmap Punkt 2): [entryId] hat zu spielen begonnen. Ist es
+     * der letzte Titel (und Autoplay an, „Wiederholen“ aus), liefert Rust
+     * die anzuhängenden Einträge als JSON {"index":0,"positionMs":0,"items":[…]},
+     * sonst `null`. Blockiert (Netz) -> nur auf [executor].
+     */
+    fun autoplay(entryId: String): String? =
+        call("nativeAutoplay", null) { nativeAutoplay(entryId)?.takeIf { it.isNotBlank() } }
+
+    /**
+     * „Auf anderem Gerät weiterhören“ (Roadmap Punkt 3): Stand am Server
+     * speichern. Rust prüft selbst Einstellung, Server-Art und Netz und
+     * sendet Gleiches nicht doppelt. Blockiert (Netz) -> nur auf [executor].
+     * [entryId] leer = unbekannt.
+     */
+    fun syncSave(entryId: String, positionMs: Long) =
+        call("nativeSyncSave", Unit) { nativeSyncSave(entryId, positionMs) }
+
+    /** Gerätename für den Client-Namen beim Speichern. Schnell. */
+    fun setDeviceName(name: String) = call("nativeSetDeviceName", Unit) { nativeSetDeviceName(name) }
 
     /** Werte für [setNetwork] (Vertrag mit Rust). */
     const val NET_NONE = 0
@@ -230,14 +286,55 @@ object NativeCore {
     /** Wie [nativePlayFromMediaId], mit gespeicherter Position; null = nichts gespeichert. */
     @JvmStatic external fun nativeResume(): String?
 
+    /** JSON {"url","hls"} eines Radiosenders oder null. */
+    @JvmStatic external fun nativeStationStream(stationId: String): String?
+
+    @JvmStatic external fun nativeRadioListen(stationId: String, stationName: String, secs: Long, endedAtMs: Long)
+
     @JvmStatic external fun nativeSavePosition(positionMs: Long)
 
     @JvmStatic external fun nativeSetNetwork(kind: Int)
 
-    @JvmStatic external fun nativeReportPlay(entryId: String, listenedMs: Long)
+    @JvmStatic external fun nativeReportPlay(entryId: String, listenedMs: Long, durationMs: Long, endedAtMs: Long)
 
     @JvmStatic external fun nativeNowPlaying(entryId: String)
 
     /** JSON wie [nativePlayFromMediaId] oder null (= Liste im Player stimmt noch). */
     @JvmStatic external fun nativeTransition(entryId: String, wrapped: Boolean): String?
+
+    /** JSON der ANZUHÄNGENDEN Einträge oder null (kein Autoplay). */
+    @JvmStatic external fun nativeAutoplay(entryId: String): String?
+
+    @JvmStatic external fun nativeSyncSave(entryId: String, positionMs: Long)
+
+    @JvmStatic external fun nativeSetDeviceName(name: String)
+
+    // -----------------------------------------------------------------------
+    // Backup (Roadmap Punkt 7) – siehe BackupManager
+    // -----------------------------------------------------------------------
+
+    /**
+     * Inhalt der Backup-Datei. Leeres Feld = seit dem letzten bestätigten
+     * Backup unverändert (nur ohne [force]); `null` = Fehler. Liest die ganze
+     * Datenbank -> nie auf dem Haupt-Thread.
+     */
+    fun backupExport(force: Boolean): ByteArray? =
+        call("nativeBackupExport", null) { nativeBackupExport(force) }
+
+    /** Die zuletzt erzeugte Datei liegt vollständig im Ordner. */
+    fun backupCommit() = call("nativeBackupCommit", Unit) { nativeBackupCommit() }
+
+    /**
+     * Spielt ein Backup ein. `null` = geklappt, sonst Fehlercode
+     * (`not_backup`, `too_new`, `corrupt:…`, `failed:…`). Fehlt die Funktion
+     * in der Bibliothek, gilt das als Fehler – NIE als Erfolg.
+     */
+    fun backupRestore(data: ByteArray): String? =
+        call("nativeBackupRestore", "failed:unavailable") { nativeBackupRestore(data) }
+
+    @JvmStatic external fun nativeBackupExport(force: Boolean): ByteArray?
+
+    @JvmStatic external fun nativeBackupCommit()
+
+    @JvmStatic external fun nativeBackupRestore(data: ByteArray): String?
 }

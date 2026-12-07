@@ -8,7 +8,7 @@ import 'models.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `group_albums`, `invalidate`, `sort_albums`, `sort_key`, `tracks`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `clone`, `eq`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Alle Alben der lokalen Kopie.
 Future<List<Album>> localAlbums({required AlbumSort sort}) =>
@@ -38,8 +38,20 @@ Future<List<Track>> localGenreTracks({required String genre}) =>
 /// Zufällige Titel aus der GANZEN Bibliothek ("Alles zufällig").
 /// Andere Apps mischen oft nur die ersten paar hundert Titel; hier hat
 /// jeder Titel die gleiche Chance.
+///
+/// Die Auswahl wird danach nach den Shuffle-Regeln gereiht (Roadmap Punkt
+/// 10): kürzlich Gehörtes eher hinten, nicht derselbe Künstler/dasselbe
+/// Album direkt hintereinander.
 Future<List<Track>> localRandomTracks({required int count}) =>
     RustLib.instance.api.crateApiLocalLocalRandomTracks(count: count);
+
+/// Kurve für den Wachstums-Graphen aus der lokalen Bibliothekskopie
+/// (offline nutzbar). Wird erst aufgerufen, wenn der Nutzer den Bereich in
+/// den Einstellungen aufklappt (siehe `core::growth`).
+Future<GrowthSeries> libraryGrowth({
+  required GrowthKind kind,
+  required GrowthRange range,
+}) => RustLib.instance.api.crateApiLocalLibraryGrowth(kind: kind, range: range);
 
 /// Sucht in der lokalen Kopie. Alle Suchwörter müssen vorkommen; die
 /// Reihenfolge und Groß-/Kleinschreibung sind egal.
@@ -77,4 +89,65 @@ class GenreCount {
           runtimeType == other.runtimeType &&
           name == other.name &&
           trackCount == other.trackCount;
+}
+
+/// Was der Wachstums-Graph zählt.
+enum GrowthKind { tracks, albums, artists }
+
+/// Ein Punkt der Kurve: Gesamtzahl zum Zeitpunkt `at_secs` (Unix-Sekunden).
+class GrowthPoint {
+  final PlatformInt64 atSecs;
+  final int total;
+
+  const GrowthPoint({required this.atSecs, required this.total});
+
+  @override
+  int get hashCode => atSecs.hashCode ^ total.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is GrowthPoint &&
+          runtimeType == other.runtimeType &&
+          atSecs == other.atSecs &&
+          total == other.total;
+}
+
+/// Zeitraum des Wachstums-Graphen.
+enum GrowthRange {
+  /// Die letzten 365 Tage.
+  year,
+
+  /// Vom ersten Hinzufügen bis heute.
+  all,
+}
+
+class GrowthSeries {
+  /// Aufsteigend nach Zeit. Leer = keine Daten (Bibliothek noch nicht
+  /// abgeglichen oder der Server liefert kein Hinzugefügt-Datum).
+  final List<GrowthPoint> points;
+
+  /// Gesamtzahl heute, auch Einträge ohne Datum.
+  final int total;
+
+  /// Davon ohne Hinzugefügt-Datum (nicht in der Kurve).
+  final int undated;
+
+  const GrowthSeries({
+    required this.points,
+    required this.total,
+    required this.undated,
+  });
+
+  @override
+  int get hashCode => points.hashCode ^ total.hashCode ^ undated.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is GrowthSeries &&
+          runtimeType == other.runtimeType &&
+          points == other.points &&
+          total == other.total &&
+          undated == other.undated;
 }

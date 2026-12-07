@@ -1,0 +1,83 @@
+﻿<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nocturne · Journal</title>
+<style>
+:root{color-scheme:light dark;--bg:#fff;--fg:#1b1b1f;--mut:#666;--line:#ddd;--acc:#6b4bd6}
+@media(prefers-color-scheme:dark){:root{--bg:#111114;--fg:#e8e8ee;--mut:#9a9aa6;--line:#2c2c34;--acc:#a58bff}}
+body{background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,sans-serif;max-width:900px;margin:0 auto;padding:16px}
+nav{padding-bottom:8px;border-bottom:1px solid var(--line);margin-bottom:12px}a{color:var(--acc)}
+.entry{border:1px solid var(--line);border-radius:8px;padding:8px 14px;margin:12px 0}
+.entry h3{margin:.2em 0}time{color:var(--mut);font-size:12px}dt{font-weight:600;margin-top:6px}dd{margin-left:0}
+input{width:100%;padding:8px;margin:8px 0;box-sizing:border-box}
+</style>
+</head>
+<body>
+<nav><a href="index.html">Einstieg</a> · <a href="brain.html">Brain (Kerngedächtnis)</a> · <a href="journal.html">Journal</a> · <a href="prompts.html">Prompts</a> · <a href="decisions.html">Entscheidungen</a> · <a href="problems.html">Probleme</a> · <a href="architecture.html">Architektur</a> · <a href="tests.html">Tests</a> · <a href="reviews.html">Reviews</a></nav>
+<h1>Journal</h1>
+<input id="q" placeholder="Filtern ..." oninput="for(const e of document.querySelectorAll('.entry'))e.hidden=!e.textContent.toLowerCase().includes(this.value.toLowerCase())">
+<article id="J-0001" class="entry journal" data-type="journal" data-status="erledigt" data-time="2026-12-06T21:31:33+02:00" data-refs="PR-0001">
+  <h3>J-0001 · Start: Brain angelegt, Agent 1 (Jahresr&#252;ckblick) gestartet</h3>
+  <time datetime="2026-12-06T21:31:33+02:00">2026-12-06 21:31:33+02:00</time>
+  <p>docs/html und scripts/doc angelegt und getestet. Agent architect (Opus) umsetzt docs/WRAPPED.md inkl. DB-Migration v3 und Tabelle radio_listens für spätere Radio-Funktion. ANNAHME: heute 06.12.2026, Stichtag 15.12.</p>
+</article>
+<article id="J-0002" class="entry journal" data-type="journal" data-status="offen" data-time="2026-12-06T22:03:25+02:00" data-refs="PR-0001,D-001">
+  <h3>J-0002 · Gruppe 1 (Jahresr&#252;ckblick) vom Agenten gemeldet; Gruppe 2 und Review gestartet</h3>
+  <time datetime="2026-12-06T22:03:25+02:00">2026-12-06 22:03:25+02:00</time>
+  <p><b>Bericht des Agenten (noch nicht von der Leitung nachgeprüft):</b> DB-Schema v3 (plays: counted, genre, year; Tabellen radio_listens, year_reviews), rust/src/core/wrapped.rs mit 22 Tests, UI wrapped_screen.dart, Teilen per FileProvider. Agent meldet cargo test 93 grün, flutter test 49, analyze sauber. Emulator-Ansicht fehlt. Radio muss db::record_radio_listen noch schreiben.</p><p>Gestartet: reviewer (Migration, Zählregel, Zeitrechnung, FileProvider) und architect Gruppe 2 (Playlists, Bewertung, Pins, Mehrfachauswahl, Ordner).</p>
+</article>
+<article id="J-0003" class="entry journal" data-type="journal" data-status="offen" data-time="2026-12-06T22:40:46+02:00" data-refs="PR-0001,D-001">
+  <h3>J-0003 · Gruppe 2 gemeldet (Playlists, Bewertung, Pins, Auswahl, Ordner); Gruppe 3a gestartet</h3>
+  <time datetime="2026-12-06T22:40:46+02:00">2026-12-06 22:40:46+02:00</time>
+  <p><b>Bericht (nicht von der Leitung nachgeprüft):</b> DB v4 (library_pins, playlist_folders, playlist_folder_items, pending_edits), neue Dateien core/playlist_edit.rs, api/edits.rs, api/organize.rs, Dart-Seiten playlist_screen, selection, pins, ratings. cargo test 116, flutter test 61, analyze sauber. Emulator und echte Server ungetestet. Emby völlig ungetestet; Ordner nur lokal (kein Servertyp kann Ordner).</p><p>Gestartet: Gruppe 3a (Radio, Autoplay, Geräte-Sync + Review-Korrekturen P-001).</p>
+</article>
+<article id="J-0004" class="entry journal" data-type="journal" data-status="offen" data-time="2026-12-07T15:01:18+02:00" data-refs="J-0003">
+  <h3>J-0004 · Gruppe 3a durch 5-Stunden-Limit abgebrochen, wieder aufgenommen</h3>
+  <time datetime="2026-12-07T15:01:18+02:00">2026-12-07 15:01:18+02:00</time>
+  <p>Agent (Radio, Autoplay, Sync, Review-Korrekturen) brach am 06.12. mit HTTP 429 ab. git status geprüft: Änderungen liegen im erwarteten Bereich, keine Änderungen an CLAUDE.md, .claude, Gradle- oder Paketdateien. Agent per SendMessage fortgesetzt.</p>
+</article>
+<article id="J-0005" class="entry journal" data-type="journal" data-status="offen" data-time="2026-12-07T15:11:20+02:00" data-refs="J-0004,R-001,P-001">
+  <h3>J-0005 · Gruppe 3a fertig gemeldet; Radiosender (2b) gestartet</h3>
+  <time datetime="2026-12-07T15:11:20+02:00">2026-12-07 15:11:20+02:00</time>
+  <p><b>Bericht (nicht nachgeprüft):</b> Review-Korrekturen, Radio/Autoplay, Geräte-Sync umgesetzt. cargo test 150 (3 ignoriert), flutter test 66, Kotlin 12, analyze sauber, aarch64-check ok, Live-Test lesend gegen Demo ok. DB bleibt v4. Nicht im Emulator geprüft.</p>
+</article>
+<article id="J-0006" class="entry journal" data-type="journal" data-status="offen" data-time="2026-12-07T15:41:41+02:00" data-refs="J-0005">
+  <h3>J-0006 · Radiosender fertig gemeldet; letzte Gruppe (Backup, Graph, Shuffle, Texte, Vergessene) gestartet</h3>
+  <time datetime="2026-12-07T15:41:41+02:00">2026-12-07 15:41:41+02:00</time>
+  <p><b>Bericht (nicht nachgeprüft):</b> 2b umgesetzt; cargo test 162, flutter test 66, Kotlin 16, analyze sauber. Neue Abhängigkeit media3-exoplayer-hls 1.8.0. Nichts im Betrieb erprobt. Review wegen JNI/PlaybackService empfohlen.</p>
+</article>
+<article id="J-0007" class="entry journal" data-type="journal" data-status="offen" data-time="2026-12-07T16:47:01+02:00" data-refs="R-002">
+  <h3>J-0007 · APK gebaut und gepr&#252;ft; Fehlerbehebung R-002 und Emulator-Test parallel gestartet</h3>
+  <time datetime="2026-12-07T16:47:01+02:00">2026-12-07 16:47:01+02:00</time>
+  <p>APK 183 MB (07.12. 16:46), kernel_blob enthält BackupOnboardingScreen, zipalign -c -P 16 ok. Der Emulator-Test läuft mit diesem Stand (vor den Korrekturen).</p>
+</article>
+<article id="J-0008" class="entry journal" data-type="journal" data-status="offen" data-time="2026-12-07T20:01:49+02:00" data-refs="J-0007,R-002">
+  <h3>J-0008 · Fehlerbehebung und Emulator-Test durch Nutzungslimit abgebrochen, fortgesetzt</h3>
+  <time datetime="2026-12-07T20:01:49+02:00">2026-12-07 20:01:49+02:00</time>
+  <p>Beide Agenten brachen mit HTTP 429 ab und wurden per SendMessage fortgesetzt.</p>
+</article>
+<article id="J-0009" class="entry journal" data-type="journal" data-status="erledigt" data-time="2026-12-07T20:02:58+02:00" data-refs="R-002">
+  <h3>J-0009 · R-002: alle acht Befunde laut Agent behoben</h3>
+  <time datetime="2026-12-07T20:02:58+02:00">2026-12-07 20:02:58+02:00</time>
+  <p><b>Bericht (Nachprüfung folgt mit nächstem run-all/Bau):</b> Playlist wird nie geleert (anhängen, gezielt löschen, verschieben); PlaySyncGate speichert erst nach echter Wiedergabe; DB-Sperre nur beim Lesen; notifyDspChanged nach Restore; raw_rows; Testdaten-Rückblicke nicht im Backup; play=false pausiert immer; Backup-Namen mit Gerätekennung. cargo test 194.</p><p><b>Rest:</b> Verschieben gegen echte Jellyfin/Plex/Emby ungeprüft; seltener Fall: Übernehmen während Wiedergabe speichert kurz den alten Stand.</p>
+</article>
+<article id="J-0010" class="entry journal" data-type="journal" data-status="erledigt" data-time="2026-12-07T22:17:33+02:00" data-refs="T-0005,P-003">
+  <h3>J-0010 · Stand und naechste Schritte 07.12.2026</h3>
+  <time datetime="2026-12-07T22:17:33+02:00">2026-12-07 22:17:33+02:00</time>
+  <p>Alle Roadmap-Punkte umgesetzt, nichts committet. Fertig: build/app/outputs/flutter-apk/app-release.apk (54 MB, Debug-Schluessel). Naechste Schritte: Test auf echtem Handy mit eigenem Navidrome (Radiosender, Songtexte offline, Weiterhoeren, Startzeit); Startzeit nur weiter verfolgen, wenn sie dort stoert.</p>
+</article>
+<!-- ENTRIES-END -->
+</body>
+</html>
+
+
+
+
+
+
+
+
+
+

@@ -4,6 +4,7 @@ import '../../app_state.dart';
 import '../../src/rust/api/library.dart' as rust;
 import '../../src/rust/api/local.dart' as local;
 import '../../src/rust/api/models.dart';
+import '../../src/rust/api/organize.dart' show PinKind;
 import '../actions.dart';
 import '../screens/album_screen.dart';
 import '../screens/artist_screen.dart';
@@ -110,6 +111,8 @@ class AlbumRow extends StatelessWidget {
             id: album.id,
             starred: app.favorites.isStarred(StarKind.album, album.id, album.starred),
           ),
+          rating: (kind: StarKind.album, id: album.id, title: album.name, fromServer: album.userRating),
+          pin: (kind: PinKind.album, id: album.id, name: album.name, coverArtId: album.coverArtId),
         ),
         child: InkWell(
           onTap: () => openAlbum(context, album.id),
@@ -167,12 +170,17 @@ class ArtistRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    // Menü (Favorit, Anpinnen, Bewerten) wie bei Alben über langes Drücken
+    // oder die drei Punkte. Wischgesten gibt es hier bewusst nicht: „Zur
+    // Warteschlange“ hieße, ALLE Alben des Künstlers zu laden.
+    void openMenu() => showArtistMenu(context, artist);
     return InkWell(
       onTap: () => openArtist(context, artist.id),
+      onLongPress: openMenu,
       child: SizedBox(
         height: kCollectionRowHeight,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
+          padding: const EdgeInsets.only(left: 16),
           child: Row(
             children: [
               // Rund = Künstler, eckig = Album: So erkennt man die Art schon
@@ -202,6 +210,7 @@ class ArtistRow extends StatelessWidget {
                   ],
                 ),
               ),
+              MoreButton(onPressed: openMenu),
             ],
           ),
         ),

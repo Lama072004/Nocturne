@@ -6,8 +6,8 @@
 import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `current`, `load_from_disk`, `settings_path`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These functions are ignored because they are not marked as `pub`: `current`, `load_from_disk`, `replace_in_memory`, `settings_path`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Aktuelle Einstellungen. `sync`, weil es nur eine Kopie aus dem RAM ist –
 /// so kann die UI sie beim Start ohne `await` lesen.
@@ -57,6 +57,31 @@ class AppSettings {
   final bool autoSyncSmart;
   final SwipeConfig swipes;
 
+  /// Autoplay: Läuft der LETZTE Titel der Warteschlange, hängt der Dienst
+  /// passende Titel an (auch ohne geöffnete App). Standard aus.
+  final bool autoplay;
+
+  /// Wie viele Titel je Auslösung (1–50). Bei `autoplay_albums` die
+  /// Mindestzahl: Es kommen ganze Alben, bis sie erreicht ist.
+  final int autoplayCount;
+
+  /// Ganze Alben statt einzelner Titel anhängen.
+  final bool autoplayAlbums;
+  final AutoplayStrategy autoplayStrategy;
+
+  /// Titel, die schon in der Warteschlange stehen, dürfen nochmal kommen.
+  final bool autoplayAllowDuplicates;
+
+  /// Nur echte ähnliche Titel vom Server – findet er keine, kommt NICHTS
+  /// (anders als Feishin, das dann doch ausweicht).
+  final bool autoplayOnlySimilar;
+
+  /// Warteschlange und Position am Server speichern und beim Öffnen
+  /// anbieten, auf einem anderen Gerät Gehörtes fortzusetzen. Wirkt nur bei
+  /// Servern, die das können (Subsonic), sonst zeigt die App „nicht
+  /// unterstützt“.
+  final bool playQueueSync;
+
   const AppSettings({
     required this.theme,
     required this.systemDarkVariant,
@@ -74,6 +99,13 @@ class AppSettings {
     required this.autoSyncPlaylists,
     required this.autoSyncSmart,
     required this.swipes,
+    required this.autoplay,
+    required this.autoplayCount,
+    required this.autoplayAlbums,
+    required this.autoplayStrategy,
+    required this.autoplayAllowDuplicates,
+    required this.autoplayOnlySimilar,
+    required this.playQueueSync,
   });
 
   static Future<AppSettings> default_() =>
@@ -96,7 +128,14 @@ class AppSettings {
       autoSyncFavorites.hashCode ^
       autoSyncPlaylists.hashCode ^
       autoSyncSmart.hashCode ^
-      swipes.hashCode;
+      swipes.hashCode ^
+      autoplay.hashCode ^
+      autoplayCount.hashCode ^
+      autoplayAlbums.hashCode ^
+      autoplayStrategy.hashCode ^
+      autoplayAllowDuplicates.hashCode ^
+      autoplayOnlySimilar.hashCode ^
+      playQueueSync.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -118,7 +157,14 @@ class AppSettings {
           autoSyncFavorites == other.autoSyncFavorites &&
           autoSyncPlaylists == other.autoSyncPlaylists &&
           autoSyncSmart == other.autoSyncSmart &&
-          swipes == other.swipes;
+          swipes == other.swipes &&
+          autoplay == other.autoplay &&
+          autoplayCount == other.autoplayCount &&
+          autoplayAlbums == other.autoplayAlbums &&
+          autoplayStrategy == other.autoplayStrategy &&
+          autoplayAllowDuplicates == other.autoplayAllowDuplicates &&
+          autoplayOnlySimilar == other.autoplayOnlySimilar &&
+          playQueueSync == other.playQueueSync;
 }
 
 /// Zielformat. Die Umwandlung macht der SERVER (z. B. Navidrome mit ffmpeg),
@@ -132,6 +178,16 @@ enum AudioFormat {
   opus,
   aac,
   mp3,
+}
+
+/// Woher Autoplay die Titel nimmt, wenn die Warteschlange zu Ende geht.
+enum AutoplayStrategy {
+  /// Ähnliche Titel des Servers, sonst gleiches Genre, dann gleicher
+  /// Album-Künstler, dann Zufall (außer „nur ähnliche“ ist an).
+  similar,
+
+  /// Zufällig aus der ganzen Bibliothek.
+  random,
 }
 
 /// Welches Dunkel bei `ThemeChoice::System` verwendet wird.
@@ -202,6 +258,13 @@ enum SwipeAction {
 
   /// Nur in der Warteschlange sinnvoll.
   removeFromQueue,
+
+  /// Öffnet die Sterne-Auswahl (Bewertung 1–5).
+  rate,
+
+  /// Anpinnen/Lösen. Nur bei Alben, Künstlern und Playlists sinnvoll
+  /// (Titel lassen sich nicht anpinnen).
+  togglePin,
 }
 
 class SwipeConfig {

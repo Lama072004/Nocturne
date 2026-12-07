@@ -7,7 +7,8 @@ import '../frb_generated.dart';
 import 'models.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `item`, `lock`, `native`, `snapshot`
+// These functions are ignored because they are not marked as `pub`: `adopt`, `autoplay_append`, `autoplay_seed`, `item`, `local_song_and_position`, `lock`, `native`, `note_playing`, `payload`, `persist`, `play_from_media_id`, `queue_path`, `restore_from_disk`, `resume_json`, `save_position`, `service_transition`, `snapshot`, `sync_payload`, `track_for_entry`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `NativePayload`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`
 
 /// Album/Playlist ab Titel `start` abspielen.
@@ -76,8 +77,19 @@ Future<QueueSnapshot> queueSetRepeat({required RepeatMode mode}) =>
 Future<QueueSnapshot> queueSnapshot() =>
     RustLib.instance.api.crateApiQueueQueueSnapshot();
 
+/// Gemerkte Position des aktuellen Titels in ms.
+///
+/// Gebraucht, wenn ein Radiosender beendet wird: Die Warteschlange wurde dabei
+/// nicht angerührt und kommt an genau dieser Stelle (pausiert) wieder.
+int queueSavedPosition() =>
+    RustLib.instance.api.crateApiQueueQueueSavedPosition();
+
 /// Was ExoPlayer für einen Eintrag braucht. Die URLs baut Rust, weil nur
 /// der Kern die Anmeldedaten und die gewünschte Qualität kennt.
+///
+/// `Serialize` mit festen Feldnamen: Dieselbe Struktur geht als JSON direkt
+/// an den Android-Dienst (über JNI), wenn die Wiedergabe ohne die
+/// Flutter-Oberfläche gestartet wird (Android Auto, Widget, Neustart).
 class NativeItem {
   final String entryId;
 

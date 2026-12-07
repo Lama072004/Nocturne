@@ -26,7 +26,6 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use rand::seq::SliceRandom;
 use serde::{Deserialize, Serialize};
 
 use crate::api::models::{RepeatMode, Track};
@@ -199,7 +198,31 @@ impl PlayQueue {
     /// Merkt sich die aktuelle Reihenfolge des Kontexts und mischt ihn dann.
     fn apply_shuffle(&mut self) {
         self.unshuffled = self.context.iter().map(|e| e.entry_id.clone()).collect();
-        self.context.shuffle(&mut rand::thread_rng());
+        let prev = self.current.as_ref().map(|e| e.track.clone());
+        self.shuffle_context(prev.as_ref());
+    }
+
+    /// Mischt NUR den Kontext nach den Regeln aus `core::shuffle` (Roadmap
+    /// Punkt 10): kürzlich Gehörtes später, nicht derselbe Künstler/dasselbe
+    /// Album direkt hintereinander, jeder Titel einmal vor einer Wiederholung.
+    /// `prev` ist der Titel davor (laufend bzw. zuletzt gespielt).
+    ///
+    /// Die eigene Warteschlange (`user_queue`) wird NIE gemischt: Das ist die
+    /// Reihenfolge, die der Nutzer selbst gewählt hat.
+    ///
+    /// Der Verlauf kommt aus der Datenbank. Das läuft unter der Sperre der
+    /// Warteschlange; die Sperr-Reihenfolge Warteschlange -> Datenbank gibt es
+    /// schon (`set_meta` in `api::queue`), umgekehrt nirgends – kein Deadlock.
+    fn shuffle_context(&mut self, prev: Option<&Track>) {
+        if self.context.len() < 2 {
+            return;
+        }
+        let now = crate::core::db::now_secs();
+        let recent = crate::core::shuffle::recent_snapshot(now);
+        let tracks: Vec<&Track> = self.context.iter().map(|e| &e.track).collect();
+        let order = crate::core::shuffle::shuffle_order(&tracks, &recent, prev, now, &mut rand::thread_rng());
+        let mut slots: Vec<Option<QueueEntry>> = std::mem::take(&mut self.context).into_iter().map(Some).collect();
+        self.context = order.into_iter().filter_map(|i| slots[i].take()).collect();
     }
 
     /// Shuffle ein/aus. Betrifft nur den Kontext: Die eigene Warteschlange
@@ -230,14 +253,30 @@ impl PlayQueue {
     /// Titel aus der eigenen Warteschlange werden dabei NICHT wiederholt.
     /// Sie waren ein einmaliger Wunsch, kein Teil des Albums.
     fn wrap_around(&mut self) {
+        // Der zuletzt gespielte Titel: Die neue Runde soll nicht mit ihm
+        // (oder seinem Künstler/Album) beginnen.
+        let last = self.current.as_ref().map(|e| e.track.clone());
         let mut all: Vec<QueueEntry> = std::mem::take(&mut self.history);
         all.extend(self.current.take());
         if all.iter().any(|e| e.origin == Origin::Context) {
             all.retain(|e| e.origin == Origin::Context);
-            self.current = Some(all.remove(0));
-            self.context = all;
             if self.shuffle {
-                self.apply_shuffle();
+                // Neue Runde: ALLE Titel neu mischen (auch der erste), damit
+                // jede Runde anders beginnt. Jeder Titel kommt wieder genau
+                // einmal. Die gemerkte Album-Reihenfolge bleibt erhalten, damit
+                // „Shuffle aus“ weiter die echte Reihenfolge herstellt.
+                let keep = std::mem::take(&mut self.unshuffled);
+                self.unshuffled = if keep.is_empty() {
+                    all.iter().map(|e| e.entry_id.clone()).collect()
+                } else {
+                    keep
+                };
+                self.context = all;
+                self.shuffle_context(last.as_ref());
+                self.current = Some(self.context.remove(0));
+            } else {
+                self.current = Some(all.remove(0));
+                self.context = all;
             }
         } else if !all.is_empty() {
             // Sonderfall: Es gibt gar keinen Kontext (alles wurde von Hand
@@ -394,6 +433,43 @@ impl PlayQueue {
         out.extend(self.user_queue.iter());
         out.extend(self.context.iter());
         (out, index)
+    }
+
+    /// Ist `entry_id` der LETZTE Eintrag der flachen Liste (also nichts mehr
+    /// danach)? Für Autoplay. WARUM nach Eintrags-ID und nicht „current“?
+    /// Der Dienst fragt, sobald ExoPlayer den letzten Titel startet; Rusts
+    /// `current` kann in dem Moment noch einen Schritt hinterher sein.
+    pub fn is_last_entry(&self, entry_id: &str) -> bool {
+        self.flatten().0.last().is_some_and(|e| e.entry_id == entry_id)
+    }
+
+    /// Alle Song-IDs in der Warteschlange (Verlauf, aktuell, kommend). Für
+    /// Autoplay ohne „Doppelte erlauben“.
+    pub fn song_ids(&self) -> std::collections::HashSet<String> {
+        self.flatten().0.iter().map(|e| e.track.id.clone()).collect()
+    }
+
+    /// Hängt Autoplay-Titel hinten an den Kontext an und gibt die neuen
+    /// Einträge zurück (für ExoPlayer, das sie ebenfalls hinten anhängt).
+    ///
+    /// WARUM an den Kontext? Autoplay setzt „die Quelle“ fort; eigene
+    /// Warteschlange bleibt dem Nutzer vorbehalten. Bei Shuffle werden die
+    /// neuen Einträge NICHT gemischt (sie stehen schon in Autoplay-Ordnung)
+    /// und landen auch in der Merkliste: „Shuffle aus“ lässt sie hinten.
+    pub fn append_autoplay(&mut self, tracks: Vec<Track>, name: Option<String>) -> Vec<QueueEntry> {
+        let entries: Vec<QueueEntry> =
+            tracks.into_iter().map(|t| QueueEntry::new(t, Origin::Context)).collect();
+        if entries.is_empty() {
+            return entries;
+        }
+        if self.shuffle {
+            self.unshuffled.extend(entries.iter().map(|e| e.entry_id.clone()));
+        }
+        self.context.extend(entries.iter().cloned());
+        if name.is_some() {
+            self.context_name = name;
+        }
+        entries
     }
 
     fn flat_ids(&self) -> Vec<String> {
@@ -598,6 +674,84 @@ mod tests {
         let json = serde_json::to_string(&q.to_saved()).unwrap();
         let back = PlayQueue::from_saved(serde_json::from_str(&json).unwrap());
         assert_eq!(flat(&back), ["a", "b", "x", "c"]);
+    }
+
+    #[test]
+    fn autoplay_helpers_find_last_and_append_behind_everything() {
+        let mut q = PlayQueue::default();
+        q.play_context(vec![t("a"), t("b")], 0, Some("Album".into()));
+        q.add_to_queue(vec![t("x")]);
+        let ids: Vec<String> = q.flatten().0.iter().map(|e| e.entry_id.clone()).collect();
+        assert!(!q.is_last_entry(&ids[0]));
+        assert!(q.is_last_entry(&ids[2]), "b ist der letzte Eintrag");
+        assert!(!q.is_last_entry("gibt-es-nicht"));
+        let mut songs: Vec<String> = q.song_ids().into_iter().collect();
+        songs.sort();
+        assert_eq!(songs, ["a", "b", "x"]);
+
+        let added = q.append_autoplay(vec![t("n1"), t("n2")], Some("Autoplay".into()));
+        assert_eq!(added.len(), 2);
+        assert_eq!(flat(&q), ["a", "x", "b", "n1", "n2"]);
+        assert_eq!(q.context_name.as_deref(), Some("Autoplay"));
+        assert!(q.is_last_entry(&added[1].entry_id));
+        // Leer: nichts ändert sich, auch nicht der Name.
+        assert!(q.append_autoplay(vec![], Some("Anders".into())).is_empty());
+        assert_eq!(q.context_name.as_deref(), Some("Autoplay"));
+    }
+
+    #[test]
+    fn autoplay_tracks_stay_behind_when_shuffle_is_turned_off() {
+        let mut q = PlayQueue::default();
+        q.set_shuffle(true);
+        q.play_context(vec![t("a"), t("b"), t("c")], 0, None);
+        q.append_autoplay(vec![t("n1"), t("n2")], None);
+        q.set_shuffle(false);
+        let f = flat(&q);
+        assert_eq!(&f[f.len() - 2..], ["n1", "n2"]);
+    }
+
+    /// Roadmap Punkt 10: Shuffle mischt nur den Kontext. Eigene
+    /// „Zur Warteschlange“-Einträge bleiben in ihrer Reihenfolge vorn.
+    #[test]
+    fn shuffle_never_touches_the_user_queue() {
+        let mut q = PlayQueue::default();
+        q.play_context((0..12).map(|i| t(&format!("c{i}"))).collect(), 0, None);
+        q.add_to_queue(vec![t("x"), t("y"), t("z")]);
+        q.set_shuffle(true);
+        assert_eq!(titles(&q.user_queue), ["x", "y", "z"]);
+        let f = flat(&q);
+        assert_eq!(&f[..4], ["c0", "x", "y", "z"]);
+        let mut rest = titles(&q.context);
+        rest.sort();
+        let mut want: Vec<String> = (1..12).map(|i| format!("c{i}")).collect();
+        want.sort();
+        assert_eq!(rest, want);
+    }
+
+    /// „Alle wiederholen“ mit Shuffle: Die neue Runde enthält jeden Titel
+    /// genau einmal und beginnt nicht mit dem zuletzt gespielten.
+    #[test]
+    fn repeat_all_with_shuffle_plays_every_track_once_per_round() {
+        let mut q = PlayQueue::default();
+        q.set_repeat(RepeatMode::All);
+        q.set_shuffle(true);
+        let tracks: Vec<Track> = (0..6)
+            .map(|i| Track { id: format!("s{i}"), title: "x".into(), artist: Some(format!("A{i}")), ..Default::default() })
+            .collect();
+        q.play_context(tracks, 0, None);
+        let first = q.flatten().0[0].entry_id.clone();
+        while q.advance() {}
+        let last = q.current.as_ref().unwrap().track.id.clone();
+        assert!(q.sync_to_entry(&first, true));
+        let round = flat(&q);
+        assert_eq!(round.len(), 6);
+        let mut sorted = round.clone();
+        sorted.sort();
+        assert_eq!(sorted, ["s0", "s1", "s2", "s3", "s4", "s5"]);
+        assert_ne!(round[0], last, "neue Runde beginnt nicht mit dem letzten Titel");
+        // Shuffle aus stellt wieder eine feste Reihenfolge her, ohne Titel zu verlieren.
+        q.set_shuffle(false);
+        assert_eq!(flat(&q).len(), 6);
     }
 
     #[test]

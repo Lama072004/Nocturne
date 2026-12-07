@@ -2,12 +2,17 @@ import 'package:flutter/material.dart';
 
 import '../../l10n.dart';
 import '../../l10n/detail_l10n.dart';
+import '../../l10n/stations_l10n.dart';
+import '../../l10n/wrapped_l10n.dart';
+import '../../src/rust/api/stations.dart' as stations;
 import '../../src/rust/api/stats.dart' as rust;
 import '../widgets/async_view.dart';
 import '../widgets/cover.dart';
 import 'track_list_screen.dart';
+import 'wrapped_screen.dart';
 
-/// Statistik-Tab: Hörzeit, Bestenlisten, Aktivität und Verlauf.
+/// Statistik-Tab: Hörzeit, Bestenlisten, Aktivität, Verlauf und die Hörzeit je
+/// Radiosender.
 ///
 /// Alle Zahlen kommen aus der LOKALEN Datenbank (eigener Hörverlauf der
 /// App). Deshalb funktioniert die Seite offline und unabhängig davon, was
@@ -24,9 +29,14 @@ class _StatsScreenState extends State<StatsScreen> {
   int? _days = 28;
   late Future<rust.ListeningStats> _future = rust.listeningStats(days: _days);
 
+  /// Radio zählt getrennt von den Titeln, für denselben Zeitraum.
+  late Future<List<stations.StationListenTime>> _radio =
+      stations.stationListenTimes(days: _days);
+
   void _setDays(int? days) => setState(() {
     _days = days;
     _future = rust.listeningStats(days: days);
+    _radio = stations.stationListenTimes(days: days);
   });
 
   String _duration(BigInt secs) {
@@ -51,6 +61,12 @@ class _StatsScreenState extends State<StatsScreen> {
       appBar: AppBar(
         title: Text(l.stats),
         actions: [
+          // Jahresrückblick „Dein Jahr in Klang“ – jederzeit abrufbar.
+          IconButton(
+            tooltip: l.yisTitle,
+            icon: const Icon(Icons.auto_awesome),
+            onPressed: () => WrappedScreen.open(context),
+          ),
           IconButton(
             tooltip: l.history,
             icon: const Icon(Icons.history),
@@ -101,6 +117,8 @@ class _StatsScreenState extends State<StatsScreen> {
               // ListView statt Center, damit "Ziehen zum Aktualisieren" geht.
               return ListView(
                 children: [
+                  // Auch wer nur Radio gehört hat, sieht seine Zeiten.
+                  _RadioSection(future: _radio),
                   const SizedBox(height: 120),
                   EmptyHint(icon: Icons.bar_chart, text: l.statsEmpty),
                 ],
@@ -147,6 +165,7 @@ class _StatsScreenState extends State<StatsScreen> {
                   _TopSection(title: l.topTracks, entries: s.topTracks),
                 if (s.topAlbums.isNotEmpty)
                   _TopSection(title: l.topAlbums, entries: s.topAlbums),
+                _RadioSection(future: _radio),
                 header(l.byHour),
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -165,6 +184,48 @@ class _StatsScreenState extends State<StatsScreen> {
           },
         ),
       ),
+    );
+  }
+}
+
+/// Gehörte Zeit je Radiosender. Ohne Einträge (oder bei einem Lesefehler)
+/// nimmt der Abschnitt keinen Platz ein.
+class _RadioSection extends StatelessWidget {
+  const _RadioSection({required this.future});
+
+  final Future<List<stations.StationListenTime>> future;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = L.of(context);
+    final theme = Theme.of(context);
+    return FutureBuilder<List<stations.StationListenTime>>(
+      future: future,
+      builder: (context, snap) {
+        final entries = snap.data ?? const <stations.StationListenTime>[];
+        if (entries.isEmpty) return const SizedBox.shrink();
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 24, 16, 8),
+              child: Text(
+                l.stationsTitle,
+                style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
+              ),
+            ),
+            for (final e in entries)
+              ListTile(
+                leading: const Icon(Icons.radio),
+                title: Text(e.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+                trailing: Text(
+                  stations.formatListenTime(secs: e.secs),
+                  style: theme.textTheme.bodyMedium?.copyWith(color: theme.hintColor),
+                ),
+              ),
+          ],
+        );
+      },
     );
   }
 }

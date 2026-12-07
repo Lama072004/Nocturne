@@ -212,9 +212,28 @@ pub fn set_starred(kind: StarKind, id: String, starred: bool) -> Result<()> {
 }
 
 /// Songtext zu einem Titel. `None`, wenn der Server keinen hat.
+///
+/// Roadmap Punkt 9 („Songtexte offline“): Für heruntergeladene Titel liegt
+/// der Text in der Datenbank (mit Zeitstempeln) und kommt von dort – sofort
+/// und auch ohne Netz. Nur wenn dort nichts liegt, wird der Server gefragt;
+/// ist der Titel heruntergeladen, wird das Ergebnis gleich gespeichert.
 pub fn lyrics(song_id: String) -> Result<Option<Lyrics>> {
+    let stored = crate::core::db::stored_lyrics(&song_id).ok().flatten();
+    if let Some(Some(text)) = stored {
+        return Ok(Some(text));
+    }
+    // Offline: Was nicht gespeichert ist, gibt es jetzt nicht. Kein Fehler,
+    // sondern „kein Songtext“ – die Seite soll nicht mit „Erneut versuchen“
+    // auf ein Netz warten, das es nicht gibt.
+    if is_offline() {
+        return Ok(None);
+    }
     let c = client()?;
-    runtime::block_on_net(c.lyrics(&song_id))
+    let fetched = runtime::block_on_net(c.lyrics(&song_id))?;
+    // Nur bei heruntergeladenen Titeln speichern (der Rest wäre ein Cache
+    // ohne Grenze). Ein Fehler beim Speichern ändert nichts an der Anzeige.
+    let _ = crate::core::db::save_lyrics_if_downloaded(&song_id, fetched.as_ref());
+    Ok(fetched)
 }
 
 pub fn search(query: String) -> Result<SearchResult> {
@@ -245,6 +264,21 @@ static NETWORK: RwLock<NetworkKind> = RwLock::new(NetworkKind::Wifi);
 #[flutter_rust_bridge::frb(sync)]
 pub fn set_network_kind(kind: NetworkKind) {
     *NETWORK.write().unwrap_or_else(|e| e.into_inner()) = kind;
+}
+
+/// Ist die App gerade „offline“ (nur Downloads abspielbar)?
+///
+/// Kein Netz zählt IMMER als offline – unabhängig von „automatisch offline“,
+/// denn streamen geht dann ohnehin nicht. Mobile Daten zählen nur, wenn der
+/// Nutzer „In mobilen Daten nur Downloads“ gewählt hat (wie `AppState.offline`
+/// in Dart). Gebraucht von Autoplay/Radio (offline nur aus Downloads) und
+/// vom Warteschlangen-Abgleich (offline nichts senden).
+pub(crate) fn is_offline() -> bool {
+    match *NETWORK.read().unwrap_or_else(|e| e.into_inner()) {
+        NetworkKind::None => true,
+        NetworkKind::Mobile => settings::current().offline_on_mobile,
+        NetworkKind::Wifi => false,
+    }
 }
 
 // Nur über JNI (Android-Dienst) erreichbar; auf dem PC sonst "unbenutzt".

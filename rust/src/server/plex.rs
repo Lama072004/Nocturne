@@ -57,6 +57,7 @@ use crate::api::models::{
     SearchResult, ServerInfo, ServerKind, StarKind, Starred, Track,
 };
 use crate::api::settings::{AudioFormat, StreamQuality};
+use crate::core::playlist_edit::{self, PlaylistEntry};
 
 const CLIENT_NAME: &str = "Nocturne";
 const CLIENT_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -538,6 +539,79 @@ impl PlexClient {
         self.append_to_playlist(playlist_id, song_ids).await
     }
 
+    // -----------------------------------------------------------------------
+    // Playlists bearbeiten (Pfade nach `python-plexapi`, siehe Kopf der Datei)
+    // -----------------------------------------------------------------------
+
+    /// Einträge mit ihrer `playlistItemID` (zum Löschen und Verschieben nötig).
+    pub async fn playlist_entries(&self, id: &str) -> Result<Vec<PlaylistEntry>> {
+        let items = self.container(&["playlists", id, "items"], &[]).await?.metadata;
+        Ok(entries_from_items(&items))
+    }
+
+    /// Entfernt Einträge: eine Anfrage je Eintrag
+    /// (`DELETE /playlists/{id}/items/{playlistItemID}`).
+    pub async fn remove_playlist_entries(&self, id: &str, entry_ids: &[String]) -> Result<()> {
+        for entry in entry_ids {
+            self.send(Method::DELETE, &["playlists", id, "items", entry], &[]).await?;
+        }
+        Ok(())
+    }
+
+    /// Verschiebt einen Eintrag hinter `after` (`None` = ganz nach oben).
+    pub async fn move_playlist_entry(&self, id: &str, entry_id: &str, after: Option<&str>) -> Result<()> {
+        let params: Vec<(&str, &str)> = after.map(|a| vec![("after", a)]).unwrap_or_default();
+        self.send(Method::PUT, &["playlists", id, "items", entry_id, "move"], &params).await?;
+        Ok(())
+    }
+
+    /// Bringt die Playlist auf die Titelfolge `song_ids`, ohne sie je zu
+    /// leeren: erst fehlende Titel anhängen, dann nur überzählige Einträge
+    /// löschen, zuletzt einzeln per `move?after=` umsortieren (Plan in
+    /// `core::playlist_edit`).
+    ///
+    /// WARUM? Früher: `DELETE …/items` (alles weg), dann neu anfügen. Riss die
+    /// Verbindung dazwischen ab, war die Playlist leer. Jetzt ist sie nach
+    /// jedem einzelnen Aufruf vollständig.
+    pub async fn replace_playlist_tracks(&self, id: &str, song_ids: &[String]) -> Result<()> {
+        let entries = self.strict_playlist_entries(id).await?;
+        let plan = playlist_edit::sync_plan(&entries, song_ids);
+        self.append_to_playlist(id, &plan.add).await?;
+        self.remove_playlist_entries(id, &plan.remove).await?;
+        // Neu angehängte Einträge haben erst jetzt eine `playlistItemID`.
+        let entries =
+            if plan == playlist_edit::SyncPlan::default() { entries } else { self.strict_playlist_entries(id).await? };
+        for step in playlist_edit::reorder_steps(&entries, song_ids)? {
+            self.move_playlist_entry(id, &step.entry_id, step.after.as_deref()).await?;
+        }
+        Ok(())
+    }
+
+    /// Einträge, nur wenn jeder eine echte `playlistItemID` hat (siehe
+    /// [`strict_entries`]).
+    async fn strict_playlist_entries(&self, id: &str) -> Result<Vec<PlaylistEntry>> {
+        strict_entries(&self.container(&["playlists", id, "items"], &[]).await?.metadata)
+    }
+
+    pub async fn rename_playlist(&self, id: &str, name: &str) -> Result<()> {
+        self.send(Method::PUT, &["playlists", id], &[("title", name)]).await?;
+        Ok(())
+    }
+
+    pub async fn delete_playlist(&self, id: &str) -> Result<()> {
+        self.send(Method::DELETE, &["playlists", id], &[]).await?;
+        Ok(())
+    }
+
+    /// Bewertung 1–5 Sterne (Plex speichert 0–10, also mal 2); 0 entfernt
+    /// sie (`-1`). ACHTUNG: 5 Sterne = 10 = bei uns "Favorit" (siehe oben).
+    pub async fn set_rating(&self, _kind: StarKind, id: &str, rating: u32) -> Result<()> {
+        let value = plex_rating_param(rating);
+        self.send(Method::PUT, &[":", "rate"], &[("key", id), ("identifier", IDENTIFIER), ("rating", &value)])
+            .await?;
+        Ok(())
+    }
+
     /// Alle Favoriten (Bewertung ab 9, siehe oben).
     pub async fn starred(&self) -> Result<Starred> {
         // `userRating>>=9` heißt bei Plex "größer oder gleich": Der Operator
@@ -667,10 +741,12 @@ impl PlexClient {
 
     /// Schreibt eine Playlist komplett neu (für gespiegelte Smart-Playlists).
     ///
-    /// Mit `existing_id`: alle Einträge löschen, dann die neuen anfügen. Gibt
-    /// es die Playlist nicht mehr, wird sie neu angelegt. Ohne Titel und ohne
-    /// bestehende Playlist passiert nichts (`None`), weil Plex keine leeren
-    /// Playlists anlegt.
+    /// Mit `existing_id`: Inhalt angleichen ([`Self::replace_playlist_tracks`],
+    /// nie leeren). Gibt es die Playlist nicht mehr (HTTP 404), wird sie neu
+    /// angelegt; andere Fehler gehen an den Aufrufer (sonst entstünde bei
+    /// jedem kurzen Serverfehler eine zweite Playlist gleichen Namens). Ohne
+    /// Titel und ohne bestehende Playlist passiert nichts (`None`), weil Plex
+    /// keine leeren Playlists anlegt.
     pub async fn write_playlist(
         &self,
         existing_id: Option<&str>,
@@ -678,12 +754,10 @@ impl PlexClient {
         song_ids: &[String],
     ) -> Result<Option<String>> {
         if let Some(id) = existing_id {
-            let replaced = async {
-                self.send(Method::DELETE, &["playlists", id, "items"], &[]).await?;
-                self.append_to_playlist(id, song_ids).await
-            };
-            if replaced.await.is_ok() {
-                return Ok(Some(id.to_owned()));
+            match self.replace_playlist_tracks(id, song_ids).await {
+                Ok(()) => return Ok(Some(id.to_owned())),
+                Err(e) if !e.to_string().contains("HTTP 404") => return Err(e),
+                Err(_) => {}
             }
         }
         if song_ids.is_empty() {
@@ -778,6 +852,62 @@ fn advance_paging(skip: u32, remaining: u32, got: u32, total: u32) -> (u32, u32)
     } else {
         (0, remaining.saturating_sub(got))
     }
+}
+
+/// Wert für `/:/rate`: 1–5 Sterne -> 2–10, 0 -> `-1` (Bewertung löschen).
+fn plex_rating_param(stars: u32) -> String {
+    match stars.min(5) {
+        0 => "-1".to_owned(),
+        s => (s * 2).to_string(),
+    }
+}
+
+/// 0–10 von Plex -> 1–5 Sterne; 0 oder fehlend = unbewertet.
+fn stars_from_ten(rating: Option<f64>) -> Option<u32> {
+    rating.filter(|r| *r > 0.0).map(|r| ((r / 2.0).round() as u32).clamp(1, 5))
+}
+
+/// Plex schickt Zahlen mal als Zahl, mal als Text (je nach Version). Für
+/// IDs und Ja/Nein-Werte lesen wir deshalb beides.
+fn value_text(v: &serde_json::Value) -> Option<String> {
+    match v {
+        serde_json::Value::String(s) => Some(s.clone()),
+        serde_json::Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+fn value_true(v: &serde_json::Value) -> bool {
+    match v {
+        serde_json::Value::Bool(b) => *b,
+        serde_json::Value::Number(n) => n.as_i64() == Some(1),
+        serde_json::Value::String(s) => s == "1" || s.eq_ignore_ascii_case("true"),
+        _ => false,
+    }
+}
+
+/// Einträge aus `/playlists/{id}/items`. Fehlt die `playlistItemID` (sollte
+/// nicht vorkommen), steht der `ratingKey` darin, damit Positionen stimmen.
+fn entries_from_items(items: &[PItem]) -> Vec<PlaylistEntry> {
+    items
+        .iter()
+        .map(|i| PlaylistEntry {
+            track_id: i.rating_key.clone(),
+            entry_id: i.playlist_item_id.as_ref().and_then(value_text).unwrap_or_else(|| i.rating_key.clone()),
+        })
+        .collect()
+}
+
+/// Wie [`entries_from_items`], aber nur wenn JEDER Eintrag eine echte
+/// `playlistItemID` hat. WARUM? Ersetzen/Umsortieren verschiebt und löscht
+/// gezielt einzelne Einträge. Einen ohne eigene ID könnten wir nicht
+/// löschen; nach "erst anhängen" stünde sein Titel doppelt da. Also vorher
+/// abbrechen, ohne etwas geändert zu haben.
+fn strict_entries(items: &[PItem]) -> Result<Vec<PlaylistEntry>> {
+    if items.iter().any(|i| i.playlist_item_id.as_ref().and_then(value_text).is_none_or(|s| s.is_empty())) {
+        bail!("Der Server liefert für diese Playlist keine Eintrags-IDs – nichts geändert");
+    }
+    Ok(entries_from_items(items))
 }
 
 /// IDs aller Musikbibliotheken (Typ `artist`) aus `/library/sections`.
@@ -914,6 +1044,11 @@ struct PItem {
     media: Vec<PMedia>,
     #[serde(rename = "Genre", default)]
     genre: Vec<PTag>,
+    /// Nur in Playlist-Inhalten: Kennung DIESER Stelle der Playlist.
+    #[serde(rename = "playlistItemID")]
+    playlist_item_id: Option<serde_json::Value>,
+    /// Nur bei Playlists: vom Server aus Regeln gebaut (nicht von Hand änderbar).
+    smart: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize, Default)]
@@ -967,6 +1102,7 @@ impl From<PItem> for Album {
         Album {
             cover_art_id: i.own_cover(),
             starred: i.is_favorite(),
+            user_rating: stars_from_ten(i.user_rating),
             artist: i.parent_title.clone(),
             artist_id: i.parent_rating_key.clone(),
             year: i.year,
@@ -984,6 +1120,7 @@ impl From<PItem> for Artist {
         Artist {
             cover_art_id: i.own_cover(),
             starred: i.is_favorite(),
+            user_rating: stars_from_ten(i.user_rating),
             album_count: i.child_count,
             name: i.title,
             id: i.rating_key,
@@ -999,6 +1136,9 @@ impl From<PItem> for Playlist {
             song_count: i.leaf_count,
             // Der Besitzer steht in der Antwort nicht.
             owner: None,
+            // Smart-Playlists baut der Server aus Regeln; Titel lassen sich
+            // dort nicht von Hand entfernen oder verschieben.
+            read_only: i.smart.as_ref().is_some_and(value_true),
             name: i.title,
             id: i.rating_key,
         }
@@ -1013,7 +1153,7 @@ impl From<PItem> for Track {
         } else {
             i.own_cover()
         };
-        let rating = i.user_rating.filter(|r| *r > 0.0);
+        let user_rating = stars_from_ten(i.user_rating);
         Track {
             cover_art_id,
             duration_secs: i.duration_secs(),
@@ -1029,9 +1169,12 @@ impl From<PItem> for Track {
             starred: i.is_favorite(),
             // Plex liefert keine ReplayGain-Werte über die API.
             replay_gain: None,
-            user_rating: rating.map(|r| ((r / 2.0).round() as u32).clamp(1, 5)),
+            user_rating,
             play_count: i.view_count,
             added_at: i.added_at,
+            // Bei Plex ist der „Großelternteil“ eines Titels der Künstler des
+            // Albums – also genau der Album-Künstler.
+            album_artist: i.grandparent_title.clone(),
             title: i.title,
             id: i.rating_key,
         }
@@ -1266,5 +1409,59 @@ mod tests {
         let c: PlexCredentials =
             serde_json::from_str(r#"{"base_url":"http://x","token":"t","client_id":"c"}"#).unwrap();
         assert!(c.sections.is_empty() && c.machine_id.is_empty());
+    }
+
+    /// Nachgebaute Antwort von `/playlists` und `/playlists/{id}/items`:
+    /// Smart-Playlists sind schreibgeschützt, Einträge tragen ihre
+    /// `playlistItemID` (mal als Zahl, mal als Text).
+    #[test]
+    fn playlists_smart_flag_and_entry_ids() {
+        let c = parse(
+            r#"{"MediaContainer":{"Metadata":[
+                {"ratingKey":"900","type":"playlist","title":"Mix","smart":false,"leafCount":2},
+                {"ratingKey":"901","type":"playlist","title":"Regeln","smart":true},
+                {"ratingKey":"902","type":"playlist","title":"Alt","smart":"1"}]}}"#,
+        );
+        let lists: Vec<Playlist> = c.metadata.into_iter().map(Into::into).collect();
+        assert_eq!(lists.iter().map(|p| p.read_only).collect::<Vec<_>>(), [false, true, true]);
+
+        let items = parse(
+            r#"{"MediaContainer":{"Metadata":[
+                {"ratingKey":"11","type":"track","title":"A","playlistItemID":501},
+                {"ratingKey":"11","type":"track","title":"A","playlistItemID":"502"}]}}"#,
+        );
+        let entries = entries_from_items(&items.metadata);
+        assert_eq!(entries[0].entry_id, "501");
+        assert_eq!(entries[1], PlaylistEntry { track_id: "11".into(), entry_id: "502".into() });
+        assert!(strict_entries(&items.metadata).is_ok());
+
+        // Ein Eintrag ohne `playlistItemID`: Ersetzen bricht vorher ab.
+        let missing = parse(
+            r#"{"MediaContainer":{"Metadata":[
+                {"ratingKey":"11","type":"track","title":"A","playlistItemID":501},
+                {"ratingKey":"12","type":"track","title":"B"}]}}"#,
+        );
+        assert!(strict_entries(&missing.metadata).is_err());
+    }
+
+    #[test]
+    fn edit_and_rating_urls() {
+        let c = client();
+        assert_eq!(plex_rating_param(3), "6");
+        assert_eq!(plex_rating_param(0), "-1");
+        assert_eq!(plex_rating_param(7), "10");
+        let u = c.url(&["playlists", "900", "items", "502", "move"], &[("after", "501")]);
+        assert!(u.starts_with("http://plex.local:32400/playlists/900/items/502/move?"), "{u}");
+        assert!(u.contains("after=501"));
+        let u = c.url(&["playlists", "900"], &[("title", "Neu & besser")]);
+        assert!(u.contains("title=Neu+%26+besser"), "{u}");
+        // Album-Bewertung wird gelesen (6 von 10 = 3 Sterne).
+        let a: Album = parse(r#"{"MediaContainer":{"Metadata":[{"ratingKey":"5","title":"A","userRating":6.0}]}}"#)
+            .metadata
+            .into_iter()
+            .next()
+            .unwrap()
+            .into();
+        assert_eq!(a.user_rating, Some(3));
     }
 }

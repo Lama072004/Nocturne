@@ -11,6 +11,7 @@ import '../actions.dart';
 import '../screens/player_screen.dart';
 import 'cover.dart';
 import 'progress.dart';
+import 'radio_player_view.dart';
 
 /// Führt eine Player-Geste aus (Mini-Player und Cover im Vollbild-Player
 /// teilen sich diese Funktion, damit sie sich gleich verhalten).
@@ -145,6 +146,10 @@ class _MiniPlayerState extends State<MiniPlayer> {
     return ListenableBuilder(
       listenable: _player,
       builder: (context, _) {
+        // Radio hat eine eigene Leiste (kein Fortschritt, kein Herz).
+        if (_player.isRadio) {
+          return RadioMiniBar(onOpen: () => openPlayerScreen(context));
+        }
         final track = _player.currentTrack;
         // Läuft nichts, nimmt der Mini-Player keinen Platz ein.
         if (track == null) return const SizedBox.shrink();
@@ -257,7 +262,9 @@ class _MiniPlayerState extends State<MiniPlayer> {
                 // Sekunde: Bei 2 px Höhe sieht man feinere Schritte ohnehin nicht.
                 PositionBuilder(
                   interval: const Duration(seconds: 1),
-                  builder: (context, s) {
+                  builder: (context, _) {
+                    // Nach einem Neustart: gemerkte Stelle statt 0 %.
+                    final s = _player.displayState;
                     final dur = s.durationMs;
                     final value = (dur == null || dur == 0)
                         ? 0.0

@@ -9,6 +9,8 @@ import '../../src/rust/api/models.dart';
 import '../actions.dart';
 import '../widgets/album_widgets.dart';
 import '../widgets/async_view.dart';
+import '../widgets/context_menu.dart';
+import '../widgets/star_rating.dart';
 import '../widgets/track_tile.dart';
 import 'track_list_screen.dart';
 
@@ -179,10 +181,21 @@ class _ArtistScreenState extends State<ArtistScreen> {
                           color: theme.hintColor,
                         ),
                       ),
+                      // Eigene Bewertung (wo der Server Künstler bewerten kann).
+                      if (data.artist != null && canRate(StarKind.artist))
+                        LiveStarRating(
+                          kind: StarKind.artist,
+                          id: data.artist!.id,
+                          fromServer: data.artist!.userRating,
+                          size: 22,
+                        ),
                       Row(
                         children: [
-                          if (data.artist != null)
+                          if (data.artist != null) ...[
                             _FavoriteButton(artist: data.artist!),
+                            // Menü mit Anpinnen (und denselben Sternen).
+                            MoreButton(onPressed: () => showArtistMenu(context, data.artist!)),
+                          ],
                           const Spacer(),
                           // Ohne lokale Titel gäbe es nichts abzuspielen.
                           if (data.tracks.isNotEmpty)

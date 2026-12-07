@@ -1,6 +1,6 @@
 # Spezifikation – Musicplayer
 
-Stand: 2026-11-11. Ergebnis der Anforderungsfragen. Ziel: Ersatz für Substreamer, Bedienung wie Spotify.
+Stand: 2026-12-07 (Grundlage vom 2026-11-11, ergänzt um Abschnitt 13). Ergebnis der Anforderungsfragen. Ziel: Ersatz für Substreamer, Bedienung wie Spotify.
 Substreamer (`D:\Mathias Lampert\Projects\substreamer`) dient nur als Referenz zum Nachlesen.
 
 ## 1. Architektur
@@ -104,3 +104,20 @@ Zusätzlich:
 - Statistik-Tab: Verlauf, Top-Künstler/-Alben/-Titel, Heatmap.
 - Verteilung: erstmal nur eigene APK.
 - Lizenz: GPL-3.0.
+
+## 13. Ergänzungen (Dezember 2026)
+
+Einzelheiten in [ROADMAP.md](ROADMAP.md) und [WRAPPED.md](WRAPPED.md), Stand der Umsetzung in [STATUS.md](STATUS.md).
+
+- **Playlists:** Titel entfernen und umsortieren, umbenennen, löschen; Playlist-Ordner (nur in der App).
+- **Bewerten und Ordnen:** 1–5 Sterne, Favoriten und Bewertungen offline vorgemerkt; Anpinnen (bis 20); Mehrfachauswahl.
+- **Titel-Radio und Autoplay** nach dem Vorbild von Feishin (Autoplay standardmäßig aus, läuft im Wiedergabe-Dienst).
+- **Radiosender** aus Navidrome: abspielen und verwalten, eigene Hörzeit je Sender; nie Teil der Warteschlange.
+- **Weiterhören auf anderem Gerät** über die Warteschlange am Subsonic-Server, nur nach Rückfrage, ohne Timer.
+- **Jahresrückblick** „Dein Jahr in Klang“: Wiedergaben ab 30 s, Stichtag 15. Dezember.
+- **Statistik:** Wachstum der Bibliothek, „Lange nicht gehört“.
+- **Sichern:** Ordner nach Wahl, höchstens täglich automatisch, ohne Anmeldedaten.
+- **Offline:** Songtexte werden mit dem Download gespeichert.
+- **Shuffle:** kürzlich Gehörtes später, Künstler und Album möglichst nicht direkt hintereinander.
+
+**Gestrichen:** Chromecast, Wear-OS-App, Jam, Link teilen, Mixe, Wecker.

@@ -22,8 +22,11 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Metadata
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
@@ -32,7 +35,8 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.offline.Download
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.extractor.metadata.icy.IcyInfo
+import androidx.media3.extractor.metadata.id3.TextInformationFrame
 import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
@@ -45,9 +49,12 @@ import com.google.common.util.concurrent.FutureCallback
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
+import org.json.JSONException
+import org.json.JSONObject
 import java.io.IOException
 import java.lang.ref.WeakReference
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Der zentrale Wiedergabe-Dienst der App.
@@ -80,6 +87,12 @@ import java.util.Locale
  *  - meldet die Netzart an Rust (WLAN/mobil) und
  *  - versorgt die Homescreen-Widgets (siehe HomeWidgets.kt).
  *
+ * RADIOSENDER (Live-Streams, siehe [LiveRadio]): Ein Sender steht allein in der
+ * Liste des Players. Die Warteschlange der Musik in Rust wird dabei NICHT
+ * angefasst – kein Autoplay, kein Speichern am Server, keine Titel-Statistik,
+ * kein Scrobbling, kein Crossfade, kein Cache, kein Spulen. Gezählt wird nur
+ * die Hörzeit je Sender ([radioUpdate]).
+ *
  * SICHERHEIT: Der Dienst ist exportiert (Android Auto & Co. müssen ihn
  * erreichen). Deshalb
  *  - lässt [LibraryCallback.onConnect] nur bekannte Controller zu, und
@@ -107,6 +120,22 @@ class PlaybackService : MediaLibraryService() {
      */
     private val net = NativeCore.executor
 
+    /**
+     * Ein einzelner Thread für kleine Datenbank-Schreibvorgänge (Position
+     * sichern, Radio-Hörzeit).
+     *
+     * WARUM nicht mehr auf dem Haupt-Thread? Die Rust-Datenbank hat EINE
+     * Sperre. Spielt der Nutzer gerade ein großes Backup ein, hält Rust sie
+     * für die ganze Transaktion (Sekunden bei langem Verlauf). Eine Pause in
+     * dieser Zeit ließ den Haupt-Thread des Dienstes warten – Benachrichtigung
+     * und Medientasten hingen, schlimmstenfalls meldet Android "App reagiert
+     * nicht". EIN Thread hält die Reihenfolge (ältere Position wird nie nach
+     * einer neueren geschrieben). AKKU: Der Thread endet nach 30 s Leerlauf.
+     */
+    private val dbWrites = java.util.concurrent.ThreadPoolExecutor(
+        1, 1, 30, java.util.concurrent.TimeUnit.SECONDS, java.util.concurrent.LinkedBlockingQueue(),
+    ) { r -> Thread(r, "nocturne-dbwrite").apply { isDaemon = true } }.apply { allowCoreThreadTimeOut(true) }
+
     /** Sprache für die Ordnernamen, die Rust im Inhaltsbaum vergibt. */
     private val german: Boolean get() = Locale.getDefault().language == "de"
 
@@ -118,6 +147,9 @@ class PlaybackService : MediaLibraryService() {
         // Ordner, den Dart über path_provider an Rust übergibt; der Schlüssel
         // entschlüsselt die gespeicherten Anmeldedaten (siehe SecretStore).
         NativeCore.ensureInit(this)
+        // Gerätename für „Auf anderem Gerät weiterhören“ (Client-Name beim
+        // Speichern der Warteschlange am Server). Nur Hersteller + Modell.
+        NativeCore.setDeviceName(DeviceLabel.current())
 
         // DownloadManager hier auf dem Haupt-Thread anlegen: Er bindet seine
         // Rückrufe an den Thread, auf dem er entsteht. [resolve] fragt ihn
@@ -126,7 +158,8 @@ class PlaybackService : MediaLibraryService() {
 
         // Crossfade-Dauer vom letzten Mal (der Dienst kann ohne Oberfläche
         // starten, z. B. über Android Auto oder ein Widget).
-        crossfade.crossfadeMs = playbackPrefs().getInt(PREF_CROSSFADE_MS, 0)
+        userCrossfadeMs = playbackPrefs().getInt(PREF_CROSSFADE_MS, 0)
+        crossfade.crossfadeMs = userCrossfadeMs
 
         // Eigene Renderers-Factory: An der Stelle, an der ExoPlayer seine
         // Audio-Ausgabe baut, hängen wir die Rust-Effektkette ein.
@@ -149,10 +182,8 @@ class PlaybackService : MediaLibraryService() {
             // Alle Titel laufen über MediaCache: erst Download, dann
             // Streaming-Cache, dann Netz. Dadurch funktioniert Offline-
             // Wiedergabe ohne Sonderfall im Player.
-            .setMediaSourceFactory(
-                DefaultMediaSourceFactory(this)
-                    .setDataSourceFactory(MediaCache.playbackDataSourceFactory(this)),
-            )
+            // Ausnahme Radiosender: am Cache vorbei direkt aus dem Netz.
+            .setMediaSourceFactory(LiveAwareMediaSourceFactory(this))
             // Musik-Attribute + handleAudioFocus=true: ExoPlayer pausiert selbst,
             // wenn z. B. ein Anruf kommt, und duckt bei Navigationsansagen.
             .setAudioAttributes(
@@ -187,7 +218,18 @@ class PlaybackService : MediaLibraryService() {
                     statsFinish()
                     statsStart(mediaItem)
                 }
+                // Radio: Pausen-Merker gilt nur für den bisherigen Eintrag,
+                // Hörzeit abschließen, Crossfade für Live aus bzw. wieder an.
+                pausedLiveId = null
+                radioUpdate()
+                applyCrossfade()
                 syncQueueWithoutUi(mediaItem, reason)
+                // Neuer Titel: Stand für andere Geräte sichern (nur bei
+                // echtem Wechsel, nicht wenn bloß die Liste ersetzt wurde
+                // und derselbe Eintrag weiterläuft) – und prüfen, ob jetzt
+                // der letzte Titel läuft (Autoplay).
+                if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) syncSave()
+                maybeAutoplay()
 
                 // Neuer Titel -> seine ReplayGain-Werte an die Effektkette.
                 // Sie reisen im MediaItem mit (siehe PlayerBridge.parseItems).
@@ -212,30 +254,69 @@ class PlaybackService : MediaLibraryService() {
                 if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) {
                     player.pauseAtEndOfMediaItems = false
                 }
+                // Radio: nach längerer Pause neu verbinden (siehe dort).
+                noteLivePause(playWhenReady)
                 if (playWhenReady) onPlaybackResumedForSleepTimer()
-                // Pause -> Position für "Weiterspielen nach Neustart" sichern.
+                // Pause -> Position für "Weiterspielen nach Neustart" sichern
+                // und den Stand für andere Geräte am Server speichern.
                 // Ereignisgesteuert statt per Timer (Akku).
-                else savePosition()
+                else {
+                    savePosition()
+                    syncSave()
+                }
             }
+
+            override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+                // Liste geändert (z. B. kommende Titel entfernt, sodass der
+                // laufende jetzt der letzte ist) -> Autoplay prüfen. Das
+                // Anhängen durch Autoplay selbst landet auch hier, ist dann
+                // aber nicht mehr "letzter Titel" und tut nichts.
+                if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) maybeAutoplay()
+            }
+
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int,
+            ) {
+                // Wechsel von Musik zu Radio: Jetzt ist die LETZTE Gelegenheit,
+                // die Stelle im Titel zu sichern (danach kennt der Player nur
+                // noch den Sender). Nach "Radio beenden" geht es dort weiter.
+                val old = oldPosition.mediaItem ?: return
+                if (LiveRadio.isStation(old) || !LiveRadio.isStation(newPosition.mediaItem)) return
+                // War die Warteschlange zu Ende: Anfang merken (siehe savePosition).
+                val position = if (queueEnded) 0L else oldPosition.positionMs.coerceAtLeast(0L)
+                dbWrites.execute { NativeCore.savePosition(position) }
+                // Ohne echtes Hören vorher nichts an den Server (PlaySyncGate).
+                if (syncGate.heardMusic) sendSync(old.mediaId, position)
+            }
+
+            override fun onMetadata(metadata: Metadata) = onStreamMetadata(metadata)
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 when (playbackState) {
                     // Läuft wieder -> der nächste Netzfehler ist ein neuer Fall.
                     Player.STATE_READY -> {
+                        queueEnded = false
                         retriedOnSameNetwork = false
                         statsNoteDuration()
                     }
                     // Nutzer oder Controller hat selbst neu gestartet -> nicht
                     // mehr auf das Netz warten.
-                    Player.STATE_BUFFERING -> stopWaitingForNetwork()
+                    Player.STATE_BUFFERING -> {
+                        queueEnded = false
+                        stopWaitingForNetwork()
+                    }
                     // Ende der Warteschlange oder Stopp (IDLE ohne Fehler):
                     // Der Eintrag ist "fertig" -> ggf. melden, Position sichern.
                     // IDLE MIT Fehler (Netz weg) zählt NICHT als Stopp: Nach
                     // dem Fortsetzen geht derselbe Eintrag weiter.
                     Player.STATE_ENDED -> {
+                        if (!LiveRadio.isStation(player.currentMediaItem)) queueEnded = true
                         statsFinish()
                         statsStart(player.currentMediaItem)
                         savePosition()
+                        syncSave()
                     }
                     Player.STATE_IDLE -> if (player.playerError == null) {
                         statsFinish()
@@ -250,6 +331,10 @@ class PlaybackService : MediaLibraryService() {
                 // Hörzeit nur zählen, solange WIRKLICH Ton kommt (nicht
                 // beim Puffern, nicht pausiert).
                 if (isPlaying) statsResume() else statsPause()
+                // Ab jetzt darf der Stand am Server gespeichert werden (siehe
+                // PlaySyncGate: nie ohne echtes Hören in dieser Sitzung).
+                syncGate.onIsPlaying(isPlaying, LiveRadio.isStation(player.currentMediaItem))
+                radioUpdate()
             }
 
             override fun onEvents(player: Player, events: Player.Events) {
@@ -268,6 +353,15 @@ class PlaybackService : MediaLibraryService() {
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                // HLS-Radio zu weit hinter "jetzt" (z. B. langes Funkloch):
+                // einfach wieder an die Live-Kante springen.
+                if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW &&
+                    LiveRadio.isStation(player.currentMediaItem)
+                ) {
+                    player.seekToDefaultPosition()
+                    player.prepare()
+                    return
+                }
                 if (error.errorCode in NETWORK_ERRORS && player.playWhenReady) {
                     waitForNetwork()
                 }
@@ -302,6 +396,7 @@ class PlaybackService : MediaLibraryService() {
     override fun onTaskRemoved(rootIntent: Intent?) {
         // Position sichern: Android kann den Prozess danach jederzeit beenden.
         savePosition()
+        syncSave()
         if (!player.playWhenReady || player.mediaItemCount == 0) {
             stopSelf()
         }
@@ -312,7 +407,13 @@ class PlaybackService : MediaLibraryService() {
         // Letzten Eintrag abschließen (Verlauf/Scrobbling) und Position sichern,
         // SOLANGE der Player noch lebt.
         statsFinish()
+        radioUpdate(ending = true)
         savePosition()
+        flushDbWrites()
+        // Letzte Gelegenheit, den Stand für andere Geräte zu speichern.
+        // Bestmöglich: Wird der Prozess gleich danach beendet, geht diese
+        // eine Anfrage verloren (der Stand der letzten Pause bleibt).
+        syncSave()
         // Widgets: letzter Titel bleibt stehen, aber mit Play-Symbol.
         pushWidgetState(force = true, serviceEnding = true)
         audioManager().unregisterAudioDeviceCallback(deviceCallback)
@@ -349,7 +450,8 @@ class PlaybackService : MediaLibraryService() {
         val previousIndex = lastIndex
         val index = player.currentMediaItemIndex
         lastIndex = index
-        if (uiAttached) return
+        // Radiosender stehen nicht in der Warteschlange von Rust.
+        if (uiAttached || LiveRadio.isStation(mediaItem)) return
         // Nur die Liste wurde ersetzt (neue Warteschlange von Auto/Widget):
         // Rust hat sie selbst gebaut und kennt den Stand schon.
         if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) return
@@ -407,16 +509,134 @@ class PlaybackService : MediaLibraryService() {
     }
 
     // -----------------------------------------------------------------------
+    // Autoplay (Roadmap Punkt 2) und „Auf anderem Gerät weiterhören“ (Punkt 3)
+    // -----------------------------------------------------------------------
+
+    /**
+     * Eintrag, für den Autoplay schon gefragt wurde. Pro Eintrag nur EINMAL:
+     * Sonst fragte jede Listenänderung während des letzten Titels erneut den
+     * Server (und hängte im schlimmsten Fall doppelt an).
+     */
+    private var autoplayTriedFor: String? = null
+
+    /**
+     * Autoplay: Läuft der LETZTE Eintrag und ist „Wiederholen“ aus, fragt Rust
+     * nach neuen Titeln und hängt sie hinten an.
+     *
+     * WARUM hier im Dienst und nicht in Dart? So funktioniert es auch ohne
+     * geöffnete App (Bildschirm aus, Android Auto). Es gibt nur diesen EINEN
+     * Auslöser; die Oberfläche erfährt davon über die Titelzahl im Zustand
+     * (PlayerBridge "count") und holt sich den neuen Stand aus Rust.
+     *
+     * WARUM schon beim START des letzten Titels und nicht an seinem Ende?
+     * Die Anfrage nach ähnlichen Titeln braucht Netz und Zeit; am Ende wäre
+     * eine Pause hörbar, und lückenloses Weiterspielen/Crossfade bräuchte
+     * den nächsten Titel ohnehin vorher.
+     *
+     * Ob Autoplay eingeschaltet ist, weiß nur Rust (Einstellungen) – die
+     * Prüfung kostet nur einen JNI-Aufruf ohne Netz, wenn es aus ist.
+     */
+    private fun maybeAutoplay() {
+        val count = player.mediaItemCount
+        if (count == 0 || player.repeatMode != Player.REPEAT_MODE_OFF) return
+        if (player.currentMediaItemIndex != count - 1) return
+        // Ein Sender ist zwar "der letzte Eintrag", aber kein Anlass, Titel
+        // anzuhängen.
+        if (LiveRadio.isStation(player.currentMediaItem)) return
+        val id = player.currentMediaItem?.mediaId?.takeIf { it.isNotEmpty() } ?: return
+        if (id == autoplayTriedFor) return
+        autoplayTriedFor = id
+        val app = applicationContext
+        val future = net.submit<MediaSession.MediaItemsWithStartPosition?> {
+            NativeCore.ensureInit(app)
+            val queue = MediaItems.parseQueueJson(app, NativeCore.autoplay(id))
+                ?: return@submit null
+            resolveQueue(queue.items, C.INDEX_UNSET, 0L)
+        }
+        Futures.addCallback(
+            future,
+            object : FutureCallback<MediaSession.MediaItemsWithStartPosition?> {
+                override fun onSuccess(result: MediaSession.MediaItemsWithStartPosition?) {
+                    if (result == null || session == null) return
+                    // Während der Anfrage kann sich die Liste geändert haben
+                    // (neues Album, eingereihte Titel). Nur anhängen, wenn
+                    // unser Eintrag NOCH der letzte ist – Rust hat dieselbe
+                    // Prüfung schon unter seiner Sperre gemacht.
+                    val n = player.mediaItemCount
+                    if (n == 0 || player.getMediaItemAt(n - 1).mediaId != id) return
+                    player.addMediaItems(result.mediaItems)
+                }
+
+                override fun onFailure(t: Throwable) {
+                    Log.i(TAG, "Autoplay: nichts angehängt (${t.message})")
+                }
+            },
+            ContextCompat.getMainExecutor(this),
+        )
+    }
+
+    /**
+     * Speichert den Stand am Server, damit ein anderes Gerät weitermachen
+     * kann. Aufgerufen bei Pause, Titelwechsel, Ende, Verlassen – NIE per
+     * Timer (Akku). Ob überhaupt gesendet wird (Einstellung, Server-Art,
+     * offline, unverändert), entscheidet Rust. Werte werden HIER auf dem
+     * Haupt-Thread gelesen (der Player ist nicht thread-sicher), gesendet
+     * wird auf dem Netz-Thread.
+     */
+    private fun syncSave() {
+        // Nur nach echtem Hören in dieser Sitzung, nie mit leerer Liste und
+        // nie während Radio läuft (dann bleibt der Stand der der Musik).
+        // WARUM? Sonst überschriebe schon "App öffnen und wegwischen" den
+        // neueren Stand eines anderen Geräts (siehe PlaySyncGate).
+        if (!syncGate.maySave(player.mediaItemCount, LiveRadio.isStation(player.currentMediaItem))) return
+        val id = player.currentMediaItem?.mediaId.orEmpty()
+        val ended = player.playbackState == Player.STATE_ENDED
+        val position = if (ended) 0L else player.currentPosition.coerceAtLeast(0L)
+        sendSync(id, position)
+    }
+
+    /** Sendet einen bereits gelesenen Stand auf dem Netz-Thread (siehe [syncSave]). */
+    private fun sendSync(id: String, position: Long) {
+        // Nur den NEUESTEN Stand merken; ein älterer, noch nicht gesendeter
+        // wird damit überschrieben (Pause direkt nach Titelwechsel = eine
+        // Anfrage statt zwei).
+        pendingSync.set(id to position)
+        val app = applicationContext
+        net.execute {
+            // WARUM die Sperre? [net] hat drei Threads. Ohne Sperre könnten
+            // zwei Speicherungen gleichzeitig laufen und in falscher
+            // Reihenfolge am Server ankommen – der ÄLTERE Stand gewänne.
+            // Unter der Sperre nimmt jeder Durchlauf den jeweils neuesten
+            // Stand; findet er keinen mehr, hat ein anderer ihn schon gesendet.
+            synchronized(syncLock) {
+                val (entry, pos) = pendingSync.getAndSet(null) ?: return@execute
+                NativeCore.ensureInit(app)
+                NativeCore.syncSave(entry, pos)
+            }
+        }
+    }
+
+    /** Merker "in dieser Sitzung lief wirklich Musik" (nur Haupt-Thread). */
+    private val syncGate = PlaySyncGate()
+
+    /** Neuester noch nicht gesendeter Stand (Eintrags-ID, Position). */
+    private val pendingSync = AtomicReference<Pair<String, Long>?>(null)
+    private val syncLock = Any()
+
+    // -----------------------------------------------------------------------
     // Weiterspielen nach Neustart: Position sichern
     // -----------------------------------------------------------------------
 
     /**
-     * Meldet die aktuelle Position an Rust (schnell, Haupt-Thread erlaubt).
-     * Aufgerufen bei Pause, Stopp, onTaskRemoved und onDestroy – NICHT per
-     * Timer. Welcher Eintrag läuft, weiß Rust aus [NativeCore.nowPlaying].
+     * Meldet die aktuelle Position an Rust. Aufgerufen bei Pause, Stopp,
+     * onTaskRemoved und onDestroy – NICHT per Timer. Welcher Eintrag läuft,
+     * weiß Rust aus [NativeCore.nowPlaying]. Gelesen wird hier (der Player
+     * ist nicht thread-sicher), geschrieben auf [dbWrites] (siehe dort).
      */
     private fun savePosition() {
         if (player.mediaItemCount == 0) return
+        // Live hat keine Position; die der Musik darf nicht überschrieben werden.
+        if (LiveRadio.isStation(player.currentMediaItem)) return
         // Ist die Warteschlange zu Ende gespielt, merken wir uns den ANFANG
         // des letzten Titels. Sonst setzte "Play" (Widget, Kopfhörer-Taste,
         // Mini-Player nach App-Neustart) genau am Titelende fort – es käme
@@ -424,7 +644,24 @@ class PlaybackService : MediaLibraryService() {
         // passiert).
         val ended = player.playbackState == Player.STATE_ENDED
         val position = if (ended) 0L else player.currentPosition.coerceAtLeast(0L)
-        NativeCore.savePosition(position)
+        dbWrites.execute { NativeCore.savePosition(position) }
+    }
+
+    /**
+     * Wartet beim Beenden kurz, bis [dbWrites] leer ist. WARUM? Nach
+     * onDestroy kann Android den Prozess jederzeit beenden; der letzte
+     * Radio-Abschnitt und die letzte Position sollen nicht verloren gehen.
+     * Höchstens [DB_FLUSH_MS] – blockiert eine laufende Wiederherstellung die
+     * Datenbank länger, geht lieber dieser eine Wert verloren, als dass der
+     * Haupt-Thread hängt.
+     */
+    private fun flushDbWrites() {
+        try {
+            // Leerer Auftrag: Ist er dran, sind alle vorherigen erledigt (ein Thread).
+            dbWrites.submit(Runnable {}).get(DB_FLUSH_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
+        } catch (e: Exception) {
+            Log.i(TAG, "Datenbank beschäftigt – letzte Werte werden ggf. nicht gesichert")
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -440,6 +677,7 @@ class PlaybackService : MediaLibraryService() {
      *         eine Stream-URL noch ein fertiger Download.
      */
     private fun resolve(item: MediaItem): MediaItem? {
+        LiveRadio.stationId(item)?.let { return resolveStation(item, it) }
         val songId = item.requestMetadata.extras?.getString(EXTRA_SONG_ID)
             ?.takeIf { it.isNotEmpty() } ?: return null
         val downloaded = isDownloadComplete(songId)
@@ -463,6 +701,38 @@ class PlaybackService : MediaLibraryService() {
             // sonst mit Stream-Bytes anderer Qualität aufgefüllt (siehe
             // MediaCache.playbackDataSourceFactory).
             .setCustomCacheKey(if (downloaded) songId else null)
+            .build()
+    }
+
+    /**
+     * Adresse eines Radiosenders einsetzen. BLOCKIERT (Netz: .m3u/.pls werden
+     * in Rust aufgelöst). Kein Cache-Schlüssel – Live wird nie gespeichert.
+     *
+     * WARUM bei einem Fehler nicht `null`? Dann verwürfe Media3 den Befehl
+     * stillschweigend: Der Nutzer tippt den Sender an und nichts geschieht.
+     * So bekommt der Player eine Adresse, die garantiert scheitert (".invalid"
+     * ist dafür reserviert), und die Oberfläche zeigt den Fehler. "Play" löst
+     * erneut auf.
+     */
+    private fun resolveStation(item: MediaItem, stationId: String): MediaItem {
+        NativeCore.ensureInit(this)
+        var url = UNREACHABLE_URL
+        var hls = false
+        NativeCore.stationStream(stationId)?.let { json ->
+            try {
+                val o = JSONObject(json)
+                o.optString("url").takeIf { it.isNotEmpty() }?.let { url = it }
+                hls = o.optBoolean("hls")
+            } catch (e: JSONException) {
+                Log.w(TAG, "Sender-Adresse nicht lesbar", e)
+            }
+        }
+        return item.buildUpon()
+            .setUri(Uri.parse(url))
+            // HLS braucht den Hinweis, weil die Adresse nicht immer auf
+            // ".m3u8" endet.
+            .setMimeType(if (hls) MimeTypes.APPLICATION_M3U8 else null)
+            .setCustomCacheKey(null)
             .build()
     }
 
@@ -505,7 +775,12 @@ class PlaybackService : MediaLibraryService() {
         val start = startIndex.coerceIn(0, resolved.lastIndex)
         val newIndex = resolved.subList(0, start).count { it != null }
             .coerceAtMost(kept.lastIndex)
-        val position = if (resolved[start] != null) startPositionMs else 0L
+        val position = when {
+            // Live beginnt immer "jetzt" (bei HLS wäre 0 der ÄLTESTE Teil).
+            LiveRadio.isStation(kept[newIndex]) -> C.TIME_UNSET
+            resolved[start] != null -> startPositionMs
+            else -> 0L
+        }
         return MediaSession.MediaItemsWithStartPosition(kept, newIndex, position)
     }
 
@@ -551,6 +826,13 @@ class PlaybackService : MediaLibraryService() {
         }
         return MediaItems.parseQueueJson(this, json)
     }
+
+    /**
+     * Thread zum Auflösen eigener Einträge: Sender brauchen ggf. Netz und
+     * dürfen deshalb nicht den schnellen [background]-Thread blockieren.
+     */
+    private fun resolverFor(items: List<MediaItem>) =
+        if (items.any(LiveRadio::isStation)) net else background
 
     /** Wie [foreignQueue], aber gleich aufgelöst (mit Stream-URLs). */
     private fun resolveForeign(item: MediaItem): MediaSession.MediaItemsWithStartPosition {
@@ -605,14 +887,29 @@ class PlaybackService : MediaLibraryService() {
                     player.playbackState != Player.STATE_IDLE
                 when {
                     active -> player.pause()
+                    // Beendeter/gestörter Sender: neu verbinden statt am alten
+                    // Puffer weiterzumachen.
+                    LiveRadio.isStation(player.currentMediaItem) &&
+                        (player.playbackState == Player.STATE_ENDED ||
+                            player.playbackState == Player.STATE_IDLE) -> {
+                        restartLive()
+                        player.play()
+                    }
                     // Leere Liste: wie Media3 bei "Play" ohne Titel -> fortsetzen.
                     player.mediaItemCount == 0 -> loadAndPlay(::resolveResume)
                     // Kümmert sich auch um IDLE (prepare) und ENDED (von vorn).
                     else -> Util.handlePlayButtonAction(player)
                 }
             }
-            HomeWidgets.ACTION_NEXT -> if (player.mediaItemCount > 0) player.seekToNext()
-            HomeWidgets.ACTION_PREVIOUS -> if (player.mediaItemCount > 0) player.seekToPrevious()
+            // Bei Radio gibt es kein "Weiter"/"Zurück".
+            HomeWidgets.ACTION_NEXT ->
+                if (player.mediaItemCount > 0 && !LiveRadio.isStation(player.currentMediaItem)) {
+                    player.seekToNext()
+                }
+            HomeWidgets.ACTION_PREVIOUS ->
+                if (player.mediaItemCount > 0 && !LiveRadio.isStation(player.currentMediaItem)) {
+                    player.seekToPrevious()
+                }
             HomeWidgets.ACTION_PLAY_ID -> {
                 val id = mediaId?.takeIf { it.isNotEmpty() } ?: return
                 loadAndPlay { resolveForeign(MediaItem.Builder().setMediaId(id).build()) }
@@ -651,7 +948,9 @@ class PlaybackService : MediaLibraryService() {
 
     /** Beginnt die Zählung für einen neuen Eintrag. */
     private fun statsStart(item: MediaItem?) {
-        statEntryId = item?.mediaId?.takeIf { it.isNotEmpty() }
+        // Radiosender zählen nicht als Titel (kein Verlauf, kein Scrobbling,
+        // kein "läuft gerade"); ihre Zeit zählt [radioUpdate].
+        statEntryId = item?.mediaId?.takeIf { it.isNotEmpty() && !LiveRadio.isStation(item) }
         statListenedMs = 0L
         statPlayingSince = 0L
         statDurationMs = 0L
@@ -698,28 +997,160 @@ class PlaybackService : MediaLibraryService() {
     }
 
     /**
-     * Schließt den Eintrag ab. Gemeldet wird, wenn mindestens die Hälfte
-     * ODER 4 Minuten gehört wurden (dieselbe Regel wie Last.fm; vorher in
-     * Dart). Die Meldung läuft im Hintergrund, weil Rust dabei ins Netz geht.
+     * Schließt den Eintrag ab. Gemeldet wird, wenn mehr als 30 s gehört
+     * wurden (Jahresrückblick) ODER die Scrobble-Regel erfüllt ist (mindestens
+     * die Hälfte oder 4 Minuten, wie Last.fm – nötig für kurze Titel unter
+     * 30 s, die ganz gehört wurden). Welche Meldung auch für Statistik und
+     * Scrobbling zählt, entscheidet Rust anhand der Titellänge; so steht die
+     * Regel an einer Stelle und ist dort getestet. Die Meldung läuft im
+     * Hintergrund, weil Rust dabei ins Netz gehen kann.
      */
     private fun statsFinish() {
         statsPause()
         val id = statEntryId ?: return
         val listened = statListenedMs
         val duration = statDurationMs
+        // Titelende JETZT festhalten (Wanduhr), nicht erst auf dem
+        // Netz-Thread: Der kann an einem langsamen Server hängen, und ein
+        // Titel vom 15.12. 23:59 landete sonst im nächsten Tag/Jahr.
+        val endedAt = System.currentTimeMillis()
         statEntryId = null
         statListenedMs = 0L
         statDurationMs = 0L
         val enough = listened >= REPORT_MIN_MS || (duration > 0 && listened * 2 >= duration)
-        if (listened <= 0 || !enough) return
+        val forReview = listened > REVIEW_MIN_MS
+        if (listened <= 0 || !(enough || forReview)) return
         val app = applicationContext
         net.execute {
             NativeCore.ensureInit(app)
-            NativeCore.reportPlay(id, listened)
+            // Die Player-Länge reist mit: Rust nimmt sie, wenn der Server
+            // keine Länge kennt (Review R-001).
+            NativeCore.reportPlay(id, listened, duration, endedAt)
             // Der Verlauf hat sich geändert -> Schnellzugriff-Widget
             // (zuletzt gehört) nachziehen, falls eines existiert.
             HomeWidgets.refreshQuickAccess(app)
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // Radiosender: Hörzeit, Titelangaben, Neu-Verbinden
+    // -----------------------------------------------------------------------
+
+    /** War die Musik-Warteschlange zu Ende, bevor auf Radio gewechselt wurde? */
+    private var queueEnded = false
+
+    /** Stoppuhr je Sender; läuft nur bei hörbarem Ton, ohne Timer. */
+    private val radioClock = RadioClock()
+
+    /**
+     * Gleicht die Stoppuhr mit dem Player ab. Aufgerufen bei jedem Wechsel von
+     * "Ton läuft" und bei jedem Eintragswechsel – auch ohne geöffnete App.
+     *
+     * @param ending Dienst endet: laufenden Abschnitt abschließen.
+     */
+    private fun radioUpdate(ending: Boolean = false) {
+        val item = player.currentMediaItem
+        val id = if (!ending && player.isPlaying) LiveRadio.stationId(item) else null
+        saveRadio(radioClock.update(id, LiveRadio.stationName(item), SystemClock.elapsedRealtime()))
+    }
+
+    private fun saveRadio(segment: RadioClock.Segment?) {
+        val s = segment ?: return
+        // Zeitpunkt HIER nehmen (nicht erst auf dem Schreib-Thread).
+        val endedAt = System.currentTimeMillis()
+        dbWrites.execute { NativeCore.radioListen(s.stationId, s.stationName, s.secs, endedAt) }
+    }
+
+    /**
+     * Der Stream schickt Angaben zum laufenden Titel: ICY (Shoutcast/Icecast)
+     * oder ID3 (HLS). Media3 meldet sie genau dann, wenn die Stelle hörbar wird.
+     *
+     * WARUM den Eintrag ersetzen? Die Angaben im MediaItem haben Vorrang vor
+     * denen aus dem Stream. Gleiche Adresse -> der Player übernimmt nur die
+     * neuen Angaben und lädt nicht neu. So sehen Benachrichtigung,
+     * Sperrbildschirm, Auto, Widgets und die App denselben Titel.
+     */
+    private fun onStreamMetadata(metadata: Metadata) {
+        val item = player.currentMediaItem ?: return
+        if (!LiveRadio.isStation(item)) return
+        var title: String? = null
+        for (i in 0 until metadata.length()) {
+            when (val entry = metadata.get(i)) {
+                is IcyInfo -> entry.title?.let { title = it }
+                is TextInformationFrame -> if (entry.id == "TIT2") title = entry.values.firstOrNull()
+                else -> Unit
+            }
+        }
+        // null = dieses Paket sagt nichts über den Titel; leer = "kein Titel".
+        val raw = title ?: return
+        val clean = raw.trim().take(MAX_STREAM_TITLE).takeIf { it.isNotEmpty() }
+        if (clean == LiveRadio.streamTitle(item)) return
+        // Gute Gelegenheit, die bisherige Hörzeit zu sichern (kein Timer nötig).
+        saveRadio(radioClock.checkpoint(SystemClock.elapsedRealtime(), RADIO_CHECKPOINT_MS))
+        player.replaceMediaItem(
+            player.currentMediaItemIndex,
+            item.buildUpon()
+                .setMediaMetadata(LiveRadio.metadata(LiveRadio.stationName(item), clean))
+                .build(),
+        )
+    }
+
+    /** Sender, der gerade pausiert ist, und seit wann. */
+    private var pausedLiveId: String? = null
+    private var pausedLiveAt = 0L
+
+    /**
+     * Nach einer längeren Pause neu verbinden: Der Puffer enthält Altes, und
+     * die Verbindung hat der Sender meist längst getrennt. "Live" heißt jetzt.
+     */
+    private fun noteLivePause(playWhenReady: Boolean) {
+        val item = player.currentMediaItem
+        val now = SystemClock.elapsedRealtime()
+        if (!playWhenReady) {
+            pausedLiveId = if (LiveRadio.isStation(item)) item?.mediaId else null
+            pausedLiveAt = now
+            return
+        }
+        val paused = pausedLiveId
+        pausedLiveId = null
+        if (paused != null && paused == item?.mediaId && now - pausedLiveAt >= RECONNECT_AFTER_MS) {
+            // Nicht mitten im Player-Ereignis umbauen.
+            handler.post { if (session != null) restartLive() }
+        }
+    }
+
+    /** Läuft gerade ein Neu-Verbinden? (Verhindert doppelte Anfragen.) */
+    private var liveRestartPending = false
+
+    /**
+     * Verbindet den laufenden Sender neu und löst dabei seine Adresse erneut
+     * auf (Wiedergabelisten verweisen oft auf kurzlebige Adressen).
+     */
+    private fun restartLive() {
+        val item = player.currentMediaItem ?: return
+        if (!LiveRadio.isStation(item) || liveRestartPending) return
+        liveRestartPending = true
+        val future = net.submit<MediaItem?> { resolve(item) }
+        Futures.addCallback(
+            future,
+            object : FutureCallback<MediaItem?> {
+                override fun onSuccess(result: MediaItem?) {
+                    liveRestartPending = false
+                    // Inzwischen etwas anderes gewählt oder Dienst beendet?
+                    if (result == null || session == null ||
+                        player.currentMediaItem?.mediaId != result.mediaId
+                    ) return
+                    player.setMediaItem(result)
+                    player.prepare()
+                }
+
+                override fun onFailure(t: Throwable) {
+                    liveRestartPending = false
+                    Log.i(TAG, "Sender nicht neu verbunden: ${t.message}")
+                }
+            },
+            ContextCompat.getMainExecutor(this),
+        )
     }
 
     // -----------------------------------------------------------------------
@@ -886,14 +1317,29 @@ class PlaybackService : MediaLibraryService() {
 
     private fun playbackPrefs() = getSharedPreferences(PREFS_PLAYBACK, Context.MODE_PRIVATE)
 
+    /** Vom Nutzer eingestellte Dauer; der Prozessor bekommt bei Radio 0. */
+    private var userCrossfadeMs = 0
+
+    /**
+     * Crossfade für Live abschalten: Ein Sender hat weder Ende noch Anfang,
+     * und die Verzögerung im Audio-Pfad wäre nur unnötige Rechenarbeit
+     * (außerdem darf so wieder Hardware-Offload greifen).
+     */
+    private fun applyCrossfade() {
+        val ms = if (LiveRadio.isStation(player.currentMediaItem)) 0 else userCrossfadeMs
+        if (ms == crossfade.crossfadeMs) return
+        crossfade.crossfadeMs = ms
+        // Hardware-Offload passend um- oder zurückschalten.
+        applyDspState()
+    }
+
     /** Neue Crossfade-Dauer aus den Einstellungen; 0 = aus. Wirkt sofort. */
     private fun setCrossfade(seconds: Int) {
         val ms = seconds.coerceIn(0, CrossfadeBuffer.MAX_MS / 1000) * 1000
-        if (ms == crossfade.crossfadeMs) return
-        crossfade.crossfadeMs = ms
+        if (ms == userCrossfadeMs) return
+        userCrossfadeMs = ms
         playbackPrefs().edit().putInt(PREF_CROSSFADE_MS, ms).apply()
-        // Hardware-Offload passend um- oder zurückschalten.
-        applyDspState()
+        applyCrossfade()
     }
 
     private fun audioManager() = getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -1159,7 +1605,8 @@ class PlaybackService : MediaLibraryService() {
         if (player.playbackState == Player.STATE_IDLE && player.playerError != null &&
             player.playWhenReady
         ) {
-            player.prepare()
+            // Radio neu auflösen und an "jetzt" anknüpfen.
+            if (LiveRadio.isStation(player.currentMediaItem)) restartLive() else player.prepare()
         }
     }
 
@@ -1257,6 +1704,25 @@ class PlaybackService : MediaLibraryService() {
         }
 
         /**
+         * Radio: Spulen und Titelsprünge von außen (Kopfhörer-Taste, Auto,
+         * Sperrbildschirm) ablehnen – bei Live gibt es beides nicht, "Zurück"
+         * würde sonst nur neu verbinden.
+         */
+        // In dieser Media3-Version als veraltet markiert, aber weiterhin der
+        // schlanke Weg, einzelne Befehle abzulehnen.
+        @Suppress("OVERRIDE_DEPRECATION")
+        override fun onPlayerCommandRequest(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            playerCommand: Int,
+        ): Int =
+            if (playerCommand in SEEK_COMMANDS && LiveRadio.isStation(session.player.currentMediaItem)) {
+                SessionError.ERROR_NOT_SUPPORTED
+            } else {
+                SessionResult.RESULT_SUCCESS
+            }
+
+        /**
          * Ergänzt bei jedem Titel die Abspiel-URL.
          *
          * WARUM nötig? Aus Sicherheitsgründen überträgt Media3 die URL eines
@@ -1281,7 +1747,7 @@ class PlaybackService : MediaLibraryService() {
             mediaItems: MutableList<MediaItem>,
         ): ListenableFuture<MutableList<MediaItem>> {
             val foreign = mediaItems.firstOrNull { !isOwnItem(it) }
-                ?: return background.submit<MutableList<MediaItem>> {
+                ?: return resolverFor(mediaItems).submit<MutableList<MediaItem>> {
                     // Eine leere Liste ist hier harmlos: "nichts hinzufügen".
                     mediaItems.mapNotNull(::resolve).toMutableList()
                 }
@@ -1322,7 +1788,7 @@ class PlaybackService : MediaLibraryService() {
                 )
             }
             if (mediaItems.all(::isOwnItem)) {
-                return background.submit<MediaSession.MediaItemsWithStartPosition> {
+                return resolverFor(mediaItems).submit<MediaSession.MediaItemsWithStartPosition> {
                     resolveQueue(mediaItems, startIndex, startPositionMs)
                 }
             }
@@ -1517,11 +1983,21 @@ class PlaybackService : MediaLibraryService() {
 
     companion object {
         private const val TAG = "PlaybackService"
+
+        /** Höchstens so lange wartet onDestroy auf die letzten DB-Schreibvorgänge. */
+        private const val DB_FLUSH_MS = 1_000L
         private const val ROOT_ID = "root"
         private const val FADE_MS = 4000L
 
         /** Ab so viel gehörter Zeit zählt ein Titel immer (auch wenn er lang ist). */
         private const val REPORT_MIN_MS = 4 * 60_000L
+
+        /**
+         * Jahresrückblick: Jede Wiedergabe über 30 s wird gemeldet (Festlegung
+         * des Nutzers). Ob sie zusätzlich für Statistik und Scrobbling zählt,
+         * entscheidet Rust (`db::counts_as_scrobble`).
+         */
+        private const val REVIEW_MIN_MS = 30_000L
 
         private const val MAX_KNOWN_ITEMS = 500
         private const val MAX_SEARCHES = 5
@@ -1593,6 +2069,30 @@ class PlaybackService : MediaLibraryService() {
 
         private const val PREFS_PLAYBACK = "playback"
         private const val PREF_CROSSFADE_MS = "crossfadeMs"
+
+        // Radiosender
+        /** Garantiert unerreichbar (RFC 2606), siehe [resolveStation]. */
+        private const val UNREACHABLE_URL = "http://station.invalid/"
+
+        /** Ab dieser Pausenlänge wird bei "Play" neu verbunden. */
+        private const val RECONNECT_AFTER_MS = 5_000L
+
+        /** Höchstens so oft wird die laufende Hörzeit zwischengespeichert. */
+        private const val RADIO_CHECKPOINT_MS = 5 * 60_000L
+
+        /** Titelangaben fremder Sender begrenzen. */
+        private const val MAX_STREAM_TITLE = 200
+
+        /** Befehle, die bei Live abgelehnt werden. */
+        private val SEEK_COMMANDS = setOf(
+            Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,
+            Player.COMMAND_SEEK_TO_PREVIOUS,
+            Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+            Player.COMMAND_SEEK_TO_NEXT,
+            Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+            Player.COMMAND_SEEK_BACK,
+            Player.COMMAND_SEEK_FORWARD,
+        )
 
         /** Schlüssel, unter dem die Song-ID im MediaItem mitreist. */
         const val EXTRA_SONG_ID = "songId"

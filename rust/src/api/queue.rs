@@ -241,6 +241,15 @@ pub(crate) fn restore_from_disk() {
     }
 }
 
+/// Gemerkte Position des aktuellen Titels in ms.
+///
+/// Gebraucht, wenn ein Radiosender beendet wird: Die Warteschlange wurde dabei
+/// nicht angerührt und kommt an genau dieser Stelle (pausiert) wieder.
+#[flutter_rust_bridge::frb(sync)]
+pub fn queue_saved_position() -> u32 {
+    db::get_meta(POSITION_KEY).ok().flatten().and_then(|v| v.parse().ok()).unwrap_or(0)
+}
+
 // ---------------------------------------------------------------------------
 // Für den Android-Dienst (über JNI, ohne Flutter)
 // ---------------------------------------------------------------------------
@@ -271,6 +280,11 @@ fn payload(q: &PlayQueue, position_ms: i64) -> Option<String> {
 /// setzt die Warteschlange und liefert sie als JSON für ExoPlayer.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub(crate) fn play_from_media_id(media_id: &str) -> Option<String> {
+    // Radiosender: Die Warteschlange bleibt UNBERÜHRT. Der Dienst bekommt nur
+    // den einen Live-Eintrag; „Weiterspielen“ kennt danach weiter die Musik.
+    if let Some(id) = media_id.strip_prefix(crate::api::stations::MEDIA_PREFIX) {
+        return crate::api::stations::station_play_json(id);
+    }
     let (tracks, index, name) = browse::resolve(media_id).ok()?;
     let mut q = lock();
     q.play_context(tracks, index, name);
@@ -332,6 +346,76 @@ pub(crate) fn note_playing(entry_id: &str) -> Option<Track> {
     }
     played.push((entry_id.to_owned(), track.clone()));
     Some(track)
+}
+
+// ---------------------------------------------------------------------------
+// Autoplay und „auf anderem Gerät weiterhören“ (siehe api::radio, api::play_sync)
+// ---------------------------------------------------------------------------
+
+/// Erster Schritt von Autoplay: Ist `entry_id` der letzte Eintrag und
+/// „Wiederholen“ aus? Dann Ausgangstitel und alle Song-IDs der
+/// Warteschlange (für „keine Doppelten“). Die Sperre wird danach sofort
+/// wieder freigegeben: Die Netzanfrage für ähnliche Titel darf die
+/// Warteschlange nicht blockieren (die Oberfläche bliebe sonst hängen).
+pub(crate) fn autoplay_seed(entry_id: &str, enabled: bool) -> Option<(Track, std::collections::HashSet<String>)> {
+    let q = lock();
+    let last = q.is_last_entry(entry_id);
+    if !crate::core::autoplay::should_trigger(enabled, q.repeat, last) {
+        return None;
+    }
+    let seed = q.find_entry(entry_id)?.track.clone();
+    Some((seed, q.song_ids()))
+}
+
+/// Zweiter Schritt von Autoplay: hängt die Titel an – aber nur, wenn
+/// `entry_id` IMMER NOCH der letzte Eintrag ist und „Wiederholen“ weiter
+/// aus ist. WARUM die zweite Prüfung? Während der Netzanfrage kann der
+/// Nutzer ein anderes Album gestartet oder Titel eingereiht haben; dann
+/// wäre Anhängen falsch.
+///
+/// Rückgabe: die NEUEN Einträge als JSON (`{"index":0,"positionMs":0,
+/// "items":[…]}`, dasselbe Format wie beim Weiterspielen), das der Dienst
+/// hinten an ExoPlayers Liste hängt.
+pub(crate) fn autoplay_append(entry_id: &str, tracks: Vec<Track>) -> Option<String> {
+    let mut q = lock();
+    if tracks.is_empty() || q.repeat != RepeatMode::Off || !q.is_last_entry(entry_id) {
+        return None;
+    }
+    let added = q.append_autoplay(tracks, None);
+    persist(&q);
+    serde_json::to_string(&NativePayload {
+        index: 0,
+        position_ms: 0,
+        items: added.iter().map(native).collect(),
+    })
+    .ok()
+}
+
+/// Abbild für `savePlayQueue` (siehe `core::play_sync::build_payload`).
+pub(crate) fn sync_payload(entry_id: Option<&str>, position_ms: i64) -> Option<crate::core::play_sync::SavePayload> {
+    crate::core::play_sync::build_payload(&lock(), entry_id, position_ms)
+}
+
+/// Song-ID und Position, die HIER zuletzt liefen (für „ist ohnehin derselbe
+/// Stand“ beim Angebot, vom anderen Gerät weiterzuhören).
+pub(crate) fn local_song_and_position() -> (Option<String>, i64) {
+    let song = lock().current.as_ref().map(|e| e.track.id.clone());
+    let pos = db::get_meta(POSITION_KEY).ok().flatten().and_then(|v| v.parse().ok()).unwrap_or(0);
+    (song, pos)
+}
+
+/// Übernimmt eine Warteschlange vom anderen Gerät KOMPLETT: auch die eigene
+/// Warteschlange wird geleert und Shuffle ausgeschaltet. WARUM? Der Nutzer
+/// will genau dort weitermachen, wo er drüben war – in dessen Reihenfolge.
+/// Gemischt oder mit alten eingereihten Titeln davor wäre es nicht „weiter“.
+pub(crate) fn adopt(tracks: Vec<Track>, index: usize, name: Option<String>, position_ms: i64) -> QueueSnapshot {
+    let mut q = lock();
+    q.clear_user_queue();
+    q.set_shuffle(false);
+    q.play_context(tracks, index, name);
+    persist(&q);
+    let _ = db::set_meta(POSITION_KEY, &position_ms.max(0).to_string());
+    snapshot(&q, true)
 }
 
 /// Titelwechsel, gemeldet vom DIENST statt von der Oberfläche.

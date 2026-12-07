@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Ordner, die der FileProvider "<applicationId>.share" herausgeben darf.
+  Nur cache/share: Dort legt MainActivity.shareImage das Bild des
+  Jahresrückblicks ab. Nichts anderes (Datenbank, Anmeldedaten, Downloads)
+  ist darüber erreichbar.
+-->
+<paths>
+    <cache-path name="share" path="share/" />
+</paths>

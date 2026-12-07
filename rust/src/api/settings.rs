@@ -79,6 +79,13 @@ pub enum SwipeAction {
     GoToArtist,
     /// Nur in der Warteschlange sinnvoll.
     RemoveFromQueue,
+    /// Öffnet die Sterne-Auswahl (Bewertung 1–5).
+    Rate,
+    /// Anpinnen/Lösen. Nur bei Alben, Künstlern und Playlists sinnvoll
+    /// (Titel lassen sich nicht anpinnen).
+    TogglePin,
+    // Neue Varianten nur HINTEN anfügen: Die Einstellungen liegen als JSON
+    // mit den Variantennamen vor, die Reihenfolge ist für Dart-Indizes wichtig.
 }
 
 /// Belegung einer Zeilenart: kurz/lang je Richtung = bis zu 4 Aktionen.
@@ -119,6 +126,20 @@ pub struct SwipeConfig {
 }
 
 // ---------------------------------------------------------------------------
+// Autoplay (nach dem Vorbild von Feishin)
+// ---------------------------------------------------------------------------
+
+/// Woher Autoplay die Titel nimmt, wenn die Warteschlange zu Ende geht.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AutoplayStrategy {
+    /// Ähnliche Titel des Servers, sonst gleiches Genre, dann gleicher
+    /// Album-Künstler, dann Zufall (außer „nur ähnliche“ ist an).
+    Similar,
+    /// Zufällig aus der ganzen Bibliothek.
+    Random,
+}
+
+// ---------------------------------------------------------------------------
 // Gesamte Einstellungen
 // ---------------------------------------------------------------------------
 
@@ -156,6 +177,27 @@ pub struct AppSettings {
     pub auto_sync_smart: bool,
 
     pub swipes: SwipeConfig,
+
+    /// Autoplay: Läuft der LETZTE Titel der Warteschlange, hängt der Dienst
+    /// passende Titel an (auch ohne geöffnete App). Standard aus.
+    pub autoplay: bool,
+    /// Wie viele Titel je Auslösung (1–50). Bei `autoplay_albums` die
+    /// Mindestzahl: Es kommen ganze Alben, bis sie erreicht ist.
+    pub autoplay_count: u32,
+    /// Ganze Alben statt einzelner Titel anhängen.
+    pub autoplay_albums: bool,
+    pub autoplay_strategy: AutoplayStrategy,
+    /// Titel, die schon in der Warteschlange stehen, dürfen nochmal kommen.
+    pub autoplay_allow_duplicates: bool,
+    /// Nur echte ähnliche Titel vom Server – findet er keine, kommt NICHTS
+    /// (anders als Feishin, das dann doch ausweicht).
+    pub autoplay_only_similar: bool,
+
+    /// Warteschlange und Position am Server speichern und beim Öffnen
+    /// anbieten, auf einem anderen Gerät Gehörtes fortzusetzen. Wirkt nur bei
+    /// Servern, die das können (Subsonic), sonst zeigt die App „nicht
+    /// unterstützt“.
+    pub play_queue_sync: bool,
 }
 
 impl Default for AppSettings {
@@ -209,6 +251,17 @@ impl Default for AppSettings {
                     up: PlayerSwipeAction::OpenPlayer,
                 },
             },
+            // Autoplay aus: Die App spielt nichts, was der Nutzer nicht
+            // gewählt hat (wie bei Feishin standardmäßig aus).
+            autoplay: false,
+            autoplay_count: 5,
+            autoplay_albums: false,
+            autoplay_strategy: AutoplayStrategy::Similar,
+            autoplay_allow_duplicates: false,
+            autoplay_only_similar: false,
+            // An: Speichern kostet nur bei Pause/Titelwechsel/Verlassen eine
+            // kleine Anfrage, und überschrieben wird lokal nie ungefragt.
+            play_queue_sync: true,
         }
     }
 }
@@ -218,8 +271,16 @@ impl Default for AppSettings {
 static SETTINGS: LazyLock<RwLock<AppSettings>> =
     LazyLock::new(|| RwLock::new(AppSettings::default()));
 
-fn settings_path() -> Result<PathBuf> {
+/// `pub(crate)`: Das Wiederherstellen eines Backups (`core::backup`) bereitet
+/// die neue Datei vor und macht sie erst nach der Datenbank gültig.
+pub(crate) fn settings_path() -> Result<PathBuf> {
     Ok(storage::data_dir()?.join("settings.json"))
+}
+
+/// Nach dem Wiederherstellen eines Backups: neue Einstellungen in den RAM
+/// übernehmen. Die Datei hat `core::backup` schon geschrieben.
+pub(crate) fn replace_in_memory(settings: AppSettings) {
+    *SETTINGS.write().unwrap_or_else(|e| e.into_inner()) = settings;
 }
 
 /// Lädt die Einstellungen von der Platte (wird von `init_app` aufgerufen).
@@ -258,5 +319,12 @@ mod tests {
         let s: AppSettings = serde_json::from_str(r#"{"theme":"Black"}"#).unwrap();
         assert_eq!(s.theme, ThemeChoice::Black);
         assert_eq!(s.quality_mobile, AppSettings::default().quality_mobile);
+        // Neue Felder (Autoplay, Sync) bekommen ihre Standards: Autoplay aus,
+        // Warteschlangen-Sync an.
+        assert!(!s.autoplay);
+        assert_eq!(s.autoplay_count, 5);
+        assert_eq!(s.autoplay_strategy, AutoplayStrategy::Similar);
+        assert!(!s.autoplay_allow_duplicates && !s.autoplay_only_similar && !s.autoplay_albums);
+        assert!(s.play_queue_sync);
     }
 }

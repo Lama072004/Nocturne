@@ -8,12 +8,31 @@ import 'models.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 /// Merkt einen Titel als heruntergeladen vor.
+///
+/// Bewusst OHNE Netz: Der Songtext kommt getrennt über
+/// [`fetch_missing_lyrics`], damit ein langsamer Server den Start des
+/// Downloads nicht aufhält.
 Future<void> saveDownload({required Track track}) =>
     RustLib.instance.api.crateApiDownloadsSaveDownload(track: track);
 
+/// Entfernt einen Download samt gespeichertem Songtext.
 Future<void> removeDownload({required String trackId}) =>
     RustLib.instance.api.crateApiDownloadsRemoveDownload(trackId: trackId);
 
 /// Alle heruntergeladenen Titel, zuletzt hinzugefügte zuerst.
 Future<List<Track>> downloadedTracks() =>
     RustLib.instance.api.crateApiDownloadsDownloadedTracks();
+
+/// Holt die Songtexte aller Downloads, für die noch keiner gespeichert ist
+/// (neue Downloads UND schon vorhandene – „nachholen“). Gibt zurück, für wie
+/// viele Titel jetzt ein Text gespeichert ist.
+///
+/// Wann? Dart ruft das nach dem Start neuer Downloads und einmal beim
+/// App-Start auf – kein Timer (Akku). Je Titel EINE kleine Anfrage, und nur
+/// für Titel ohne Eintrag; was der Server nicht hat, wird als „keiner“
+/// gemerkt und erst nach 30 Tagen erneut gefragt.
+///
+/// Offline oder beim ersten Netzfehler wird abgebrochen: Die übrigen
+/// scheiterten genauso, und beim nächsten Anlass geht es dort weiter.
+Future<int> fetchMissingLyrics() =>
+    RustLib.instance.api.crateApiDownloadsFetchMissingLyrics();

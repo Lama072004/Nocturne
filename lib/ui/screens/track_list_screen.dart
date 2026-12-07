@@ -4,10 +4,13 @@ import '../../app_state.dart';
 import '../../downloads/auto_sync.dart';
 import '../../l10n.dart';
 import '../../l10n/detail_l10n.dart';
+import '../../l10n/edit_l10n.dart';
 import '../../src/rust/api/models.dart';
 import '../../src/rust/api/smart.dart' as smart;
 import '../actions.dart';
+import '../selection.dart';
 import '../widgets/async_view.dart';
+import '../widgets/context_menu.dart' show TrackMenuExtra;
 import '../widgets/track_tile.dart';
 
 /// Download-Knopf für eine Liste von Titeln (Album, Playlist, Favoriten …).
@@ -137,9 +140,13 @@ class _TrackListScreenState extends State<TrackListScreen> {
   Object? _error;
   bool _pinned = false;
 
+  /// Auswahlmodus (mehrere Titel gemeinsam behandeln).
+  final _selection = TrackSelection();
+
   @override
   void initState() {
     super.initState();
+    _selection.addListener(_onSelection);
     _reload();
     final id = widget.pinPlaylistId;
     if (id != null) {
@@ -153,12 +160,24 @@ class _TrackListScreenState extends State<TrackListScreen> {
     }
   }
 
+  @override
+  void dispose() {
+    _selection
+      ..removeListener(_onSelection)
+      ..dispose();
+    super.dispose();
+  }
+
+  void _onSelection() => setState(() {});
+
   /// Lädt die Titel neu. Gibt das Future zurück, damit der Ziehen-zum-
   /// Aktualisieren-Kreis genau so lange dreht, wie das Laden dauert.
   Future<void> _reload() async {
     try {
       final tracks = await widget.load();
       if (!mounted) return;
+      // Neue Liste = alte Positionen gelten nicht mehr.
+      _selection.stop();
       setState(() {
         _tracks = tracks;
         _error = null;
@@ -192,21 +211,40 @@ class _TrackListScreenState extends State<TrackListScreen> {
     final l = L.of(context);
     final theme = Theme.of(context);
     final tracks = _tracks;
+    final selecting = _selection.active;
 
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(widget.title),
-        actions: [
-          if (widget.pinPlaylistId != null)
-            IconButton(
-              tooltip: l.keepOffline,
-              icon: Icon(_pinned ? Icons.offline_pin : Icons.offline_pin_outlined),
-              color: _pinned ? theme.colorScheme.primary : null,
-              onPressed: _togglePinned,
-            ),
-        ],
+    return PopScope(
+      // Zurück-Taste beendet zuerst die Auswahl.
+      canPop: !selecting,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _selection.stop();
+      },
+      child: Scaffold(
+        appBar: selecting
+            ? selectionAppBar(context, _selection, tracks?.length ?? 0)
+            : AppBar(
+                title: Text(widget.title),
+                actions: [
+                  if (widget.pinPlaylistId != null)
+                    IconButton(
+                      tooltip: l.keepOffline,
+                      icon: Icon(_pinned ? Icons.offline_pin : Icons.offline_pin_outlined),
+                      color: _pinned ? theme.colorScheme.primary : null,
+                      onPressed: _togglePinned,
+                    ),
+                  if (tracks != null && tracks.isNotEmpty)
+                    IconButton(
+                      tooltip: l.select,
+                      icon: const Icon(Icons.checklist),
+                      onPressed: () => _selection.start(),
+                    ),
+                ],
+              ),
+        body: _body(context, l, theme, tracks),
+        bottomNavigationBar: selecting && tracks != null
+            ? SelectionActionBar(selection: _selection, tracks: () => _selection.pick(tracks))
+            : null,
       ),
-      body: _body(context, l, theme, tracks),
     );
   }
 
@@ -289,6 +327,11 @@ class _TrackListScreenState extends State<TrackListScreen> {
           itemBuilder: (context, i) => TrackTile(
             track: tracks[i],
             onTap: () => app.player.playContext(tracks, i, name: widget.title),
+            selected: _selection.active ? _selection.isSelected(i) : null,
+            onSelectToggle: () => _selection.toggle(i),
+            menuExtras: [
+              TrackMenuExtra(icon: Icons.checklist, label: l.select, onTap: () => _selection.start(i)),
+            ],
           ),
         ),
         // Abstand unten, damit der letzte Titel nicht am Rand / unter dem

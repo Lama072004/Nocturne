@@ -1,0 +1,78 @@
+﻿<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nocturne · Brain (Kerngedächtnis)</title>
+<style>
+:root{color-scheme:light dark;--bg:#fff;--fg:#1b1b1f;--mut:#666;--line:#ddd;--acc:#6b4bd6}
+@media(prefers-color-scheme:dark){:root{--bg:#111114;--fg:#e8e8ee;--mut:#9a9aa6;--line:#2c2c34;--acc:#a58bff}}
+body{background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,sans-serif;max-width:900px;margin:0 auto;padding:16px}
+nav{padding-bottom:8px;border-bottom:1px solid var(--line);margin-bottom:12px}a{color:var(--acc)}
+.entry{border:1px solid var(--line);border-radius:8px;padding:8px 14px;margin:12px 0}
+.entry h3{margin:.2em 0}time{color:var(--mut);font-size:12px}dt{font-weight:600;margin-top:6px}dd{margin-left:0}
+input{width:100%;padding:8px;margin:8px 0;box-sizing:border-box}
+</style>
+</head>
+<body>
+<nav><a href="index.html">Einstieg</a> · <a href="brain.html">Brain (Kerngedächtnis)</a> · <a href="journal.html">Journal</a> · <a href="prompts.html">Prompts</a> · <a href="decisions.html">Entscheidungen</a> · <a href="problems.html">Probleme</a> · <a href="architecture.html">Architektur</a> · <a href="tests.html">Tests</a> · <a href="reviews.html">Reviews</a></nav>
+<h1>Brain (Kerngedächtnis)</h1>
+<input id="q" placeholder="Filtern ..." oninput="for(const e of document.querySelectorAll('.entry'))e.hidden=!e.textContent.toLowerCase().includes(this.value.toLowerCase())">
+<article id="F-001" class="entry fact" data-type="fact" data-status="aktiv" data-time="2026-12-06T21:40:00+02:00" data-refs="PR-0001">
+<h3>F-001 · Kernfakten (aus CLAUDE.md, docs/STATUS.md, Code gelesen am 06.12.2026)</h3>
+<ul>
+<li><b>Projekt:</b> Nocturne, Musik-Client für Navidrome/Subsonic, Jellyfin, Emby, Plex. Flutter-UI (<code>lib/</code>), Rust-Kern (<code>rust/</code>), Kotlin/Media3 (<code>android/</code>). Quelle: CLAUDE.md.</li>
+<li><b>Bindungen:</b> nach Änderung in <code>rust/src/api/</code> immer <code>flutter_rust_bridge_codegen generate</code>; <code>lib/src/rust</code> ist erzeugt. Quelle: CLAUDE.md.</li>
+<li><b>Tests:</b> <code>cd rust &amp;&amp; cargo test</code>, <code>flutter analyze</code>, <code>flutter test</code>, <code>cd android &amp;&amp; ./gradlew :app:testDebugUnitTest</code>. <s>Stand 14.11.2026: Rust 70, Dart 5, Kotlin 7.</s> <i>(ersetzt durch F-003)</i> Quelle: docs/STATUS.md.</li>
+<li><b>Emulator:</b> <code>nocturne_test</code> gegen demo.navidrome.org (demo/demo). Das 16-KB-Abbild startet auf diesem PC nicht; 16-KB-Ausrichtung per <code>zipalign -c -P 16 -v 4</code>.</li>
+<li><b>Bau:</b> laufenden <code>flutter build</code> nie abbrechen (sonst veraltete Kernel-Blobs, siehe CLAUDE.md). Gradle unter Windows braucht <code>JAVA_TOOL_OPTIONS=-Djdk.net.unixdomain.tmpdir=D:/tmp_gradle</code>.</li>
+<li><b>Verlauf:</b> Tabelle <code>plays</code> in SQLite, <s>Schema v2</s> <i>(ersetzt durch F-004: v5)</i> (<code>rust/src/core/db.rs</code>); Zählung im <code>PlaybackService</code>.</li>
+<li><b>Regeln des Nutzers:</b> Antworten und Kommentare auf Deutsch; nicht committen; Substreamer-Fork (D:\Mathias Lampert\Projects\substreamer) nur lesen; keine Rückfragen bei Umsetzung; Chromecast, Wear OS, Jam, Link teilen, Mixe, Wecker gestrichen.</li>
+</ul>
+</article>
+<article id="F-002" class="entry fact" data-type="fact" data-status="ersetzt" data-time="2026-12-06T21:41:00+02:00" data-refs="PR-0001,D-001">
+<h3>F-002 · Aktueller Auftrag: docs/ROADMAP.md (Punkte 1–13) und docs/WRAPPED.md vollständig umsetzen (ersetzt durch F-005)</h3>
+<p>Reihenfolge laut D-001. Stichtag Jahresrückblick: 15.12.2026. Fortschritt steht im Journal. <b>UNVERIFIZIERT:</b> Wie viele Subsonic-/Navidrome-Funktionen der Demo-Server erlaubt (Schreibzugriffe, Radio, Ähnliche Titel).</p>
+</article>
+<article id="F-003" class="entry fact" data-type="fact" data-status="aktiv" data-time="2026-12-07T22:00:00+02:00" data-refs="T-0001,T-0004,J-0009">
+<h3>F-003 · Teststand 07.12.2026</h3>
+<p>Rust 194 bestanden, 3 ignoriert (Live); Dart 78; Kotlin bestanden; <code>flutter analyze</code> ohne Befund. Gesamtlauf: <code>scripts/test/run-all.ps1</code>. Quelle: tests.html T-0004, journal.html J-0009, Auftrag der Leitung vom 07.12.2026 (bei der Doku-Pflege nicht neu ausgeführt).</p>
+</article>
+<article id="F-004" class="entry fact" data-type="fact" data-status="aktiv" data-time="2026-12-07T22:00:00+02:00" data-refs="R-002">
+<h3>F-004 · Datenbank Schema v5</h3>
+<p>v3: <code>plays.counted/genre/year</code>, <code>radio_listens</code>, <code>year_reviews</code>. v4: <code>library_pins</code>, <code>playlist_folders</code>, <code>playlist_folder_items</code>, <code>pending_edits</code>. v5: <code>lyrics</code>, Index <code>plays_album</code>. Quelle: <code>rust/src/core/db.rs</code> (gelesen 07.12.2026).</p>
+</article>
+<article id="F-005" class="entry fact" data-type="fact" data-status="aktiv" data-time="2026-12-07T22:00:00+02:00" data-refs="J-0009">
+<h3>F-005 · Stand der Roadmap 07.12.2026</h3>
+<p>ROADMAP.md 1–13 und WRAPPED.md sind im Code umgesetzt. Offen: Klärung, was die Server als „ähnlich“ liefern; Cloud-Ordner beim Backup; Emulator-Lücken. Quelle: docs/ROADMAP.md, docs/WRAPPED.md (gegen den Code geprüft), journal.html J-0002 bis J-0009.</p>
+</article>
+<article id="F-006" class="entry fact" data-type="fact" data-status="aktiv" data-time="2026-12-07T22:00:00+02:00" data-refs="T-0002,T-0003,T-0004">
+<h3>F-006 · Erprobt und nicht erprobt</h3>
+<p>Im Emulator: T-0002 (Debug, vor den R-002-Korrekturen), T-0003/T-0004 (Release, Startzeiten). NICHT erprobt: Radiosender, Offline-Songtexte, Übernehmen beim Geräte-Sync (nur Angebot gesehen), Jellyfin/Emby/Plex mit der App, echtes Gerät, Klang. Quelle: tests.html.</p>
+</article>
+<article id="F-007" class="entry fact" data-type="fact" data-status="aktiv" data-time="2026-12-07T22:00:00+02:00" data-refs="T-0003,T-0004">
+<h3>F-007 · Release-APK und Startzeit</h3>
+<p>Release-APK 54 MB, mit dem Debug-Schlüssel signiert (<code>android/app/build.gradle.kts</code>). Median <code>am start -W</code> im Emulator: Debug ca. 9,3 s, Release ca. 2,9 s, nach Startbeschleunigung ca. 2,5 s. Quelle: tests.html T-0003, T-0004.</p>
+</article>
+<article id="F-008" class="entry fact" data-type="fact" data-status="aktiv" data-time="2026-12-07T22:00:00+02:00" data-refs="D-001,D-002,D-003,D-004,D-005,D-006">
+<h3>F-008 · Aktive Entscheidungen</h3>
+<ul>
+<li><a href="decisions.html#D-001">D-001</a>: Agenten nacheinander, ein Schreiber pro Bereich.</li>
+<li><a href="decisions.html#D-002">D-002</a>: Rückblick zählt ab 30 s; Statistik/Scrobbling nur <code>counted=1</code>.</li>
+<li><a href="decisions.html#D-003">D-003</a>: Playlist vor dem Schreiben abgleichen; Entfernen erst nach Rückgängig-Frist; Ordner/Pins lokal.</li>
+<li><a href="decisions.html#D-004">D-004</a>: Autoplay nur im Dienst; Geräte-Sync ohne Timer, nie ungefragt, nur Subsonic.</li>
+<li><a href="decisions.html#D-005">D-005</a>: Radiosender nie in der Warteschlange.</li>
+<li><a href="decisions.html#D-006">D-006</a>: Backup mit JobScheduler, JSON ohne Zugangsdaten, Frage vor dem Login.</li>
+</ul>
+</article>
+<article id="F-009" class="entry fact" data-type="fact" data-status="aktiv" data-time="2026-12-07T22:00:00+02:00" data-refs="P-001,P-002,P-003">
+<h3>F-009 · Offene Probleme</h3>
+<ul>
+<li><a href="problems.html#P-002">P-002</a>: Position geht bei hartem Beenden während der Wiedergabe verloren; einmalige ANR beim ersten Start (Ursache UNVERIFIZIERT).</li>
+<li><a href="problems.html#P-003">P-003</a>: <code>initCore</code> braucht ca. 1,1 s im Emulator.</li>
+<li><a href="problems.html#P-001">P-001</a> steht in problems.html noch als offen, ist im Code aber behoben: <code>api/stats.rs</code> (<code>effective_duration_ms</code>) nimmt die Länge des Players, wenn der Server keine liefert; mit Unit-Test.</li>
+</ul>
+</article>
+<!-- ENTRIES-END -->
+</body>
+</html>

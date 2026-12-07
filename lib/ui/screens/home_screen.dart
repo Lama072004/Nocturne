@@ -1,20 +1,28 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../app_state.dart';
 import '../../l10n.dart';
+import '../../l10n/insights_l10n.dart';
+import '../../l10n/wrapped_l10n.dart';
+import '../../library/home_cache.dart';
 import '../../src/rust/api/library.dart' as rust;
 import '../../src/rust/api/local.dart' as local;
 import '../../src/rust/api/models.dart';
+import '../../src/rust/api/session.dart';
 import '../../src/rust/api/smart.dart' as smart;
 import '../../src/rust/api/stats.dart' as stats;
+import '../../wrapped/wrapped_logic.dart';
 import '../actions.dart';
 import '../widgets/album_widgets.dart';
 import '../widgets/async_view.dart';
 import '../widgets/context_menu.dart';
 import '../widgets/profile_button.dart';
 import '../widgets/track_tile.dart';
+import '../widgets/wrapped_cards.dart';
 import 'downloads_screen.dart';
 import 'track_list_screen.dart';
+import 'wrapped_screen.dart';
 
 /// Startseite.
 ///
@@ -25,12 +33,15 @@ import 'track_list_screen.dart';
 /// Aufbau von oben nach unten:
 ///  1. Begrüßung + Profil-Knopf
 ///  2. Schnell-Aktionen (Alles zufällig, Lieblingssongs, Downloads)
+///     ab dem 15. Dezember: Karte „Dein Jahr in Klang“
 ///  3. Schnellzugriff-Raster: zuletzt gehörte Alben
 ///  4. Neu hinzugefügt
 ///  5. Deine Top-Titel (aus der eigenen Statistik)
 ///  6. Smart-Playlists
 ///
 /// Jede Reihe lädt für sich. Schlägt eine fehl, zeigt nur sie den Fehler.
+/// Die beiden Server-Reihen (3 und 4) zeigen sofort den Stand vom letzten Mal
+/// ([_CachedAlbums]); die übrigen kommen ohnehin aus der lokalen Datenbank.
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
 
@@ -135,13 +146,23 @@ class _HomeScreenState extends State<HomeScreen> {
                     ],
                   ),
                 ),
+                // Ab 15. Dezember bis Jahresende: Einstieg in den Rückblick.
+                // Reine Datumsprüfung beim Bauen, kein Timer, nichts geladen.
+                if (showYearInSoundTeaser(DateTime.now())) const _YearInSoundTeaser(),
                 _RecentGrid(key: ValueKey('recent$_generation')),
-                _AlbumShelf(
-                  key: ValueKey('new$_generation'),
-                  title: l.newlyAdded,
-                  load: () => rust.newestAlbums(count: 20),
+                _AlbumShelf(key: ValueKey('new$_generation'), title: l.newlyAdded),
+                // Beide Reihen stammen aus dem eigenen Verlauf: Wird er
+                // ersetzt, bekommen sie neue Schlüssel und laden neu.
+                ValueListenableBuilder<int>(
+                  valueListenable: AppState.instance.historyChanged,
+                  builder: (context, history, _) => Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _TopTracks(key: ValueKey('top$_generation-$history')),
+                      _ForgottenShelf(key: ValueKey('forgotten$_generation-$history')),
+                    ],
+                  ),
                 ),
-                _TopTracks(key: ValueKey('top$_generation')),
                 _SmartShelf(key: ValueKey('smart$_generation')),
                 SizedBox(height: 24, child: ColoredBox(color: theme.scaffoldBackgroundColor)),
               ],
@@ -165,6 +186,63 @@ class _ActionChip extends StatelessWidget {
     padding: const EdgeInsets.symmetric(horizontal: 4),
     child: ActionChip(avatar: Icon(icon, size: 18), label: Text(label), onPressed: onTap),
   );
+}
+
+/// Karte „Dein Jahr in Klang ist da“ (ab 15. Dezember).
+class _YearInSoundTeaser extends StatelessWidget {
+  const _YearInSoundTeaser();
+
+  @override
+  Widget build(BuildContext context) {
+    final l = L.of(context);
+    final year = DateTime.now().year;
+    // Dieselben Nachtfarben wie die Intro-Karte des Rückblicks.
+    final palette = YisPalette.of(YisCard.intro, Theme.of(context).brightness);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+      child: Material(
+        borderRadius: BorderRadius.circular(16),
+        clipBehavior: Clip.antiAlias,
+        child: Ink(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(colors: [palette.a, palette.b]),
+          ),
+          child: InkWell(
+            onTap: () => WrappedScreen.open(context),
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Row(
+                children: [
+                  Icon(Icons.auto_awesome, color: palette.accent, size: 32),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          l.yisTeaserTitle,
+                          style: TextStyle(color: palette.fg, fontSize: 17, fontWeight: FontWeight.w800),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          l.yisTitleYear(year),
+                          style: TextStyle(color: palette.fg.withValues(alpha: 0.8)),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Text(
+                    l.yisTeaserAction,
+                    style: TextStyle(color: palette.accent, fontWeight: FontWeight.w700),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 /// Überschrift einer Reihe.
@@ -212,35 +290,100 @@ class _RowError extends StatelessWidget {
   }
 }
 
+/// Lädt eine Album-Reihe vom Server und zeigt bis dahin den Stand vom
+/// letzten Mal aus [HomeCache].
+///
+/// Ersetzt wird nur, wenn sich wirklich etwas geändert hat (sonst flackert
+/// nichts). Schlägt das Laden fehl und gibt es einen alten Stand, bleibt er
+/// stehen – eine Fehlermeldung erscheint nur, wenn sonst gar nichts da wäre.
+/// Geladen wird einmal beim Aufbau, ohne Timer (Akku).
+class _CachedAlbums extends StatefulWidget {
+  const _CachedAlbums({required this.section, required this.load, required this.builder});
+
+  /// Name der Reihe im Zwischenspeicher.
+  final String section;
+  final Future<List<Album>> Function() load;
+
+  /// `albums == null` und `error == null` heißt: wird noch geladen.
+  final Widget Function(
+    BuildContext context,
+    List<Album>? albums,
+    Object? error,
+    VoidCallback retry,
+  )
+  builder;
+
+  @override
+  State<_CachedAlbums> createState() => _CachedAlbumsState();
+}
+
+class _CachedAlbumsState extends State<_CachedAlbums> {
+  /// Bindet den Zwischenspeicher an Server und Benutzer.
+  late final String? _owner = () {
+    final info = sessionInfo();
+    return info == null
+        ? null
+        : homeCacheOwner(info.kind.name, info.serverUrl, info.username);
+  }();
+
+  List<Album>? _albums;
+  Object? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    final owner = _owner;
+    if (owner != null) _albums = HomeCache.instance.read(owner, widget.section);
+    _refresh();
+  }
+
+  Future<void> _refresh() async {
+    final cache = HomeCache.instance;
+    final generation = cache.generation;
+    try {
+      final fresh = await widget.load();
+      final owner = _owner;
+      // Auch speichern, wenn die Reihe inzwischen weggescrollt ist.
+      if (owner != null) {
+        cache.write(owner, widget.section, fresh, generation: generation);
+      }
+      if (!mounted || listEquals(fresh, _albums)) return;
+      setState(() {
+        _albums = fresh;
+        _error = null;
+      });
+    } catch (e) {
+      if (!mounted || _albums != null) return;
+      setState(() => _error = e);
+    }
+  }
+
+  void _retry() {
+    setState(() => _error = null);
+    _refresh();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.builder(context, _albums, _error, _retry);
+}
+
 /// Schnellzugriff: die zuletzt gehörten Alben als Raster aus kleinen
 /// Kacheln (zwei Spalten, höchstens vier Zeilen).
-class _RecentGrid extends StatefulWidget {
+class _RecentGrid extends StatelessWidget {
   const _RecentGrid({super.key});
 
   @override
-  State<_RecentGrid> createState() => _RecentGridState();
-}
-
-class _RecentGridState extends State<_RecentGrid> {
-  late Future<List<Album>> _future = rust.recentAlbums(count: 8);
-
-  @override
   Widget build(BuildContext context) {
-    return FutureBuilder<List<Album>>(
-      future: _future,
-      builder: (context, snap) {
-        if (snap.hasError) {
+    return _CachedAlbums(
+      section: 'recent',
+      load: () => rust.recentAlbums(count: 8),
+      builder: (context, albums, error, retry) {
+        if (error != null) {
           return Padding(
             padding: const EdgeInsets.only(top: 12),
-            child: _RowError(
-              error: snap.error!,
-              onRetry: () => setState(() {
-                _future = rust.recentAlbums(count: 8);
-              }),
-            ),
+            child: _RowError(error: error, onRetry: retry),
           );
         }
-        final albums = snap.data;
         // Platz freihalten, solange geladen wird: Die Seite springt dann
         // nicht, wenn die Kacheln erscheinen.
         final count = albums?.length ?? 8;
@@ -291,40 +434,25 @@ class _RecentGridState extends State<_RecentGrid> {
   }
 }
 
-/// Eine Überschrift mit waagrecht scrollender Album-Reihe.
-class _AlbumShelf extends StatefulWidget {
-  const _AlbumShelf({super.key, required this.title, required this.load});
+/// „Neu hinzugefügt“: Überschrift mit waagrecht scrollender Album-Reihe.
+class _AlbumShelf extends StatelessWidget {
+  const _AlbumShelf({super.key, required this.title});
 
   final String title;
-  final Future<List<Album>> Function() load;
-
-  @override
-  State<_AlbumShelf> createState() => _AlbumShelfState();
-}
-
-class _AlbumShelfState extends State<_AlbumShelf> {
-  late Future<List<Album>> _future = widget.load();
 
   @override
   Widget build(BuildContext context) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _SectionTitle(widget.title),
+        _SectionTitle(title),
         SizedBox(
           height: 190,
-          child: FutureBuilder<List<Album>>(
-            future: _future,
-            builder: (context, snap) {
-              if (snap.hasError) {
-                return _RowError(
-                  error: snap.error!,
-                  onRetry: () => setState(() {
-                    _future = widget.load();
-                  }),
-                );
-              }
-              final albums = snap.data;
+          child: _CachedAlbums(
+            section: 'newest',
+            load: () => rust.newestAlbums(count: 20),
+            builder: (context, albums, error, retry) {
+              if (error != null) return _RowError(error: error, onRetry: retry);
               if (albums == null) return const Center(child: CircularProgressIndicator());
               return ListView.separated(
                 scrollDirection: Axis.horizontal,
@@ -387,6 +515,50 @@ class _TopTracksState extends State<_TopTracks> {
                 onTap: () =>
                     AppState.instance.player.playContext(tracks, i, name: l.yourTopTracks),
               ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+/// „Lange nicht gehört“ (Roadmap Punkt 8): Alben, die früher oft liefen und
+/// seit Monaten nicht mehr. Die Auswahl trifft Rust aus dem eigenen Verlauf
+/// (`forgotten_albums`); ist der Verlauf zu kurz oder passt nichts, kommt
+/// eine leere Liste – dann erscheint die Reihe gar nicht (auch bei einem
+/// Fehler nicht: Eine Fehlermeldung für eine Empfehlung wäre nur Lärm).
+class _ForgottenShelf extends StatefulWidget {
+  const _ForgottenShelf({super.key});
+
+  @override
+  State<_ForgottenShelf> createState() => _ForgottenShelfState();
+}
+
+class _ForgottenShelfState extends State<_ForgottenShelf> {
+  late final Future<List<Album>> _future = stats.forgottenAlbums(limit: 12);
+
+  @override
+  Widget build(BuildContext context) {
+    final l = L.of(context);
+    return FutureBuilder<List<Album>>(
+      future: _future,
+      builder: (context, snap) {
+        final albums = snap.data;
+        if (albums == null || albums.isEmpty) return const SizedBox.shrink();
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _SectionTitle(l.forgottenTitle),
+            SizedBox(
+              height: 190,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                itemCount: albums.length,
+                separatorBuilder: (_, _) => const SizedBox(width: 12),
+                itemBuilder: (_, i) => AlbumCard(album: albums[i]),
+              ),
+            ),
           ],
         );
       },

@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:musicplayer/player/native_player.dart';
+import 'package:musicplayer/player/player_controller.dart';
 
 /// Prüft das Hochrechnen der Wiedergabeposition.
 ///
@@ -49,6 +50,20 @@ void main() {
       timestampMs: now() - 5000,
     );
     expect(s.currentPosition.inMilliseconds, 60000);
+  });
+
+  test('nach Neustart: gemerkte Stelle, solange nativ nichts geladen ist', () {
+    final s = restoredState(const NativePlayerState(), savedMs: 30000, durationSecs: 60);
+    expect(s.currentPosition.inMilliseconds, 30000);
+    expect(s.durationMs, 60000);
+
+    // Sobald der Player einen Eintrag hat, gilt nur noch sein Stand.
+    const loaded = NativePlayerState(entryId: 'e1', positionMs: 5);
+    expect(restoredState(loaded, savedMs: 30000, durationSecs: 60), same(loaded));
+    // Ohne gemerkte Stelle oder Titellänge bleibt alles wie gemeldet.
+    const empty = NativePlayerState();
+    expect(restoredState(empty, savedMs: 0, durationSecs: 60), same(empty));
+    expect(restoredState(empty, savedMs: 30000, durationSecs: null), same(empty));
   });
 
   test('liest die Daten vom Plattform-Kanal', () {

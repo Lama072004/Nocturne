@@ -156,6 +156,33 @@ pub fn read_secret_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
     }
 }
 
+/// Zweistufiges Schreiben für das Wiederherstellen eines Backups: Die neue
+/// Datei liegt erst vollständig (und auf die Platte gezwungen) unter
+/// `<name>.staged`, OHNE die echte Datei anzufassen. Erst wenn auch die
+/// Datenbank erfolgreich ersetzt ist, macht [`commit_staged`] sie mit einem
+/// einzigen Umbenennen gültig; scheitert vorher etwas, räumt
+/// [`discard_staged`] sie weg. So bleibt bei einem Fehler alles beim Alten.
+pub fn stage_json<T: Serialize>(path: &Path, value: &T) -> Result<PathBuf> {
+    let staged = path.with_extension("staged");
+    let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut file = std::fs::File::create(&staged)?;
+    file.write_all(&serde_json::to_vec_pretty(value)?)?;
+    file.sync_all()?;
+    Ok(staged)
+}
+
+/// Macht eine mit [`stage_json`] vorbereitete Datei gültig (ein Umbenennen).
+pub fn commit_staged(staged: &Path, path: &Path) -> Result<()> {
+    let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    std::fs::rename(staged, path)?;
+    Ok(())
+}
+
+/// Verwirft eine vorbereitete Datei (Fehler beim Wiederherstellen).
+pub fn discard_staged(staged: &Path) {
+    let _ = std::fs::remove_file(staged);
+}
+
 pub fn remove(path: &Path) -> Result<()> {
     match std::fs::remove_file(path) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),

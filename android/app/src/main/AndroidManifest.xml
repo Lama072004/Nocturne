@@ -10,7 +10,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <!-- Downloads im Hintergrund laufen als Foreground-Service vom Typ "dataSync". -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
-    <!-- Abgebrochene Downloads nach einem Neustart des Handys fortsetzen. -->
+    <!-- Abgebrochene Downloads nach einem Neustart des Handys fortsetzen; außerdem
+         bleibt damit der tägliche Backup-Auftrag (setPersisted) über Neustarts geplant. -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- Hält CPU/WLAN nur während der Wiedergabe wach (siehe WAKE_MODE_NETWORK). -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
@@ -96,6 +97,16 @@
         </service>
 
         <!--
+          Automatisches Backup einmal am Tag (JobScheduler, siehe BackupJobService.kt).
+          BIND_JOB_SERVICE: Nur das System darf den Auftrag starten. Das schon
+          vorhandene RECEIVE_BOOT_COMPLETED hält den Auftrag über Neustarts geplant.
+        -->
+        <service
+            android:name=".BackupJobService"
+            android:permission="android.permission.BIND_JOB_SERVICE"
+            android:exported="false" />
+
+        <!--
           Cover-Bilder für die MediaSession (content://<applicationId>.artwork/<coverId>).
           Ersetzt die Server-URL im MediaItem, die Token und Salt enthielt.
           exported="true" ohne Berechtigung: Android Auto, Wear OS und die
@@ -109,6 +120,22 @@
             android:authorities="${applicationId}.artwork"
             android:exported="true"
             android:grantUriPermissions="false" />
+
+        <!--
+          Teilen eines Bildes (Jahresrückblick) über das Android-Teilen-Menü.
+          Nicht exportiert: Die Empfänger-App bekommt nur für die eine
+          geteilte Datei eine Lese-Erlaubnis (grantUriPermissions). Erlaubt
+          ist nur der Ordner cache/share (siehe res/xml/share_paths.xml).
+        -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.share"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/share_paths" />
+        </provider>
 
         <!--
           Media3-Empfänger für Medientasten (Bluetooth, Kabel-Fernbedienung)

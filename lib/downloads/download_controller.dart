@@ -59,6 +59,18 @@ class DownloadController extends ChangeNotifier {
     // wir dann gesammelt mit einer einzigen Abfrage.
     _sub ??= _events.receiveBroadcastStream().listen((_) => refresh());
     await refresh();
+    // Songtexte für Downloads aus der Zeit vor Roadmap Punkt 9 nachholen.
+    backfillLyrics();
+  }
+
+  /// Holt die Songtexte heruntergeladener Titel nach, die noch keine haben
+  /// (Roadmap Punkt 9: Songtexte offline). Rust erledigt alles selbst:
+  /// überspringt ohne Netz, fragt „nicht gefunden“ erst nach 30 Tagen
+  /// erneut und läuft nie doppelt. Deshalb darf das hier ohne Sorge bei
+  /// jedem Anlass aufgerufen werden (Start, neue Downloads, Netz zurück) –
+  /// es gibt KEINEN Timer dafür (Akku).
+  void backfillLyrics() {
+    rust_dl.fetchMissingLyrics().catchError((_) => 0);
   }
 
   /// Gibt die download-relevanten Einstellungen an Android weiter. Dort
@@ -134,6 +146,8 @@ class DownloadController extends ChangeNotifier {
       started++;
     }
     await refresh();
+    // Songtexte gleich mit sichern, damit sie offline da sind.
+    if (started > 0) backfillLyrics();
     return (started == 0 && limitHit) ? -1 : started;
   }
 

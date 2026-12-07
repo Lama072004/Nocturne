@@ -32,7 +32,10 @@ pub(crate) fn invalidate() {
     *CACHE.write().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
-fn tracks() -> Result<Arc<Vec<Track>>> {
+/// Die lokale Titel-Kopie (aus dem Speicher, sonst einmal aus der DB).
+/// `pub(crate)`: Autoplay/Radio nehmen daraus Genre/Künstler/Zufall, ohne
+/// den Server zu fragen.
+pub(crate) fn tracks() -> Result<Arc<Vec<Track>>> {
     if let Some(t) = CACHE.read().unwrap_or_else(|e| e.into_inner()).clone() {
         return Ok(t);
     }
@@ -81,6 +84,8 @@ fn group_albums<'a>(tracks: impl Iterator<Item = &'a Track>) -> Vec<(Album, i64)
                     song_count: Some(0),
                     duration_secs: Some(0),
                     starred: false,
+                    // Album-Bewertungen stehen nicht in der Titel-Kopie.
+                    user_rating: None,
                 },
                 0,
             )
@@ -144,6 +149,7 @@ pub fn local_artists() -> Result<Vec<Artist>> {
                     cover_art_id: t.cover_art_id.clone(),
                     album_count: None,
                     starred: false,
+                    user_rating: None,
                 },
                 Default::default(),
             )
@@ -221,10 +227,66 @@ pub fn local_genre_tracks(genre: String) -> Result<Vec<Track>> {
 /// Zufällige Titel aus der GANZEN Bibliothek ("Alles zufällig").
 /// Andere Apps mischen oft nur die ersten paar hundert Titel; hier hat
 /// jeder Titel die gleiche Chance.
+///
+/// Die Auswahl wird danach nach den Shuffle-Regeln gereiht (Roadmap Punkt
+/// 10): kürzlich Gehörtes eher hinten, nicht derselbe Künstler/dasselbe
+/// Album direkt hintereinander.
 pub fn local_random_tracks(count: u32) -> Result<Vec<Track>> {
     let tracks = tracks()?;
     let mut rng = rand::thread_rng();
-    Ok(tracks.choose_multiple(&mut rng, count as usize).cloned().collect())
+    let picked: Vec<&Track> = tracks.choose_multiple(&mut rng, count as usize).collect();
+    let now = db::now_secs();
+    let recent = crate::core::shuffle::recent_snapshot(now);
+    let order = crate::core::shuffle::shuffle_order(&picked, &recent, None, now, &mut rng);
+    Ok(order.into_iter().map(|i| picked[i].clone()).collect())
+}
+
+// ---------------------------------------------------------------------------
+// Wachstum der Bibliothek (Roadmap Punkt 6)
+// ---------------------------------------------------------------------------
+
+/// Was der Wachstums-Graph zählt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GrowthKind {
+    Tracks,
+    Albums,
+    Artists,
+}
+
+/// Zeitraum des Wachstums-Graphen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GrowthRange {
+    /// Die letzten 365 Tage.
+    Year,
+    /// Vom ersten Hinzufügen bis heute.
+    All,
+}
+
+/// Ein Punkt der Kurve: Gesamtzahl zum Zeitpunkt `at_secs` (Unix-Sekunden).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GrowthPoint {
+    pub at_secs: i64,
+    pub total: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GrowthSeries {
+    /// Aufsteigend nach Zeit. Leer = keine Daten (Bibliothek noch nicht
+    /// abgeglichen oder der Server liefert kein Hinzugefügt-Datum).
+    pub points: Vec<GrowthPoint>,
+    /// Gesamtzahl heute, auch Einträge ohne Datum.
+    pub total: u32,
+    /// Davon ohne Hinzugefügt-Datum (nicht in der Kurve).
+    pub undated: u32,
+}
+
+/// Kurve für den Wachstums-Graphen aus der lokalen Bibliothekskopie
+/// (offline nutzbar). Wird erst aufgerufen, wenn der Nutzer den Bereich in
+/// den Einstellungen aufklappt (siehe `core::growth`).
+pub fn library_growth(kind: GrowthKind, range: GrowthRange) -> Result<GrowthSeries> {
+    let tracks = tracks()?;
+    let (dates, undated) = crate::core::growth::added_dates(&tracks, kind);
+    Ok(crate::core::growth::series(&dates, undated, range, db::now_secs()))
 }
 
 /// Sucht in der lokalen Kopie. Alle Suchwörter müssen vorkommen; die

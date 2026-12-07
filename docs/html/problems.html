@@ -1,0 +1,41 @@
+﻿<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nocturne · Probleme</title>
+<style>
+:root{color-scheme:light dark;--bg:#fff;--fg:#1b1b1f;--mut:#666;--line:#ddd;--acc:#6b4bd6}
+@media(prefers-color-scheme:dark){:root{--bg:#111114;--fg:#e8e8ee;--mut:#9a9aa6;--line:#2c2c34;--acc:#a58bff}}
+body{background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,sans-serif;max-width:900px;margin:0 auto;padding:16px}
+nav{padding-bottom:8px;border-bottom:1px solid var(--line);margin-bottom:12px}a{color:var(--acc)}
+.entry{border:1px solid var(--line);border-radius:8px;padding:8px 14px;margin:12px 0}
+.entry h3{margin:.2em 0}time{color:var(--mut);font-size:12px}dt{font-weight:600;margin-top:6px}dd{margin-left:0}
+input{width:100%;padding:8px;margin:8px 0;box-sizing:border-box}
+</style>
+</head>
+<body>
+<nav><a href="index.html">Einstieg</a> · <a href="brain.html">Brain (Kerngedächtnis)</a> · <a href="journal.html">Journal</a> · <a href="prompts.html">Prompts</a> · <a href="decisions.html">Entscheidungen</a> · <a href="problems.html">Probleme</a> · <a href="architecture.html">Architektur</a> · <a href="tests.html">Tests</a> · <a href="reviews.html">Reviews</a></nav>
+<h1>Probleme</h1>
+<input id="q" placeholder="Filtern ..." oninput="for(const e of document.querySelectorAll('.entry'))e.hidden=!e.textContent.toLowerCase().includes(this.value.toLowerCase())">
+<article id="P-001" class="entry problems" data-type="problems" data-status="erledigt" data-time="2026-12-06T22:06:43+02:00" data-refs="R-001,D-002">
+  <h3>P-001 · Scrobbling ohne Serverl&#228;nge z&#228;hlt kurze Titel nicht</h3>
+  <time datetime="2026-12-06T22:06:43+02:00">2026-12-06 22:06:43+02:00</time>
+  <dl><dt>Symptom</dt><dd>Titel ohne duration_secs in den Metadaten: nur die 4-Min-Grenze greift.</dd><dt>Ursache</dt><dd>Entscheidung D-002 verlagert die Regel nach Rust.</dd><dt>Plan</dt><dd>Kotlin liefert die Player-Länge mit oder Rust nimmt sie aus der Meldung; Regressionstest.</dd></dl>
+</article>
+<article id="P-002" class="entry problems" data-type="problems" data-status="offen" data-time="2026-12-07T20:29:33+02:00" data-refs="T-0002">
+  <h3>P-002 · Position geht bei hartem Beenden w&#228;hrend der Wiedergabe verloren; einmalige ANR beim ersten Start</h3>
+  <time datetime="2026-12-07T20:29:33+02:00">2026-12-07 20:29:33+02:00</time>
+  <dl><dt>Symptom</dt><dd>force-stop bei 1:20, danach Start bei 0:00. Eine ANR beim allerersten Start auf frisch gebootetem Emulator.</dd><dt>Ursache</dt><dd>Position wird ohne Timer nur bei Pause/Titelwechsel gespeichert (Akku-Regel). ANR-Ursache UNVERIFIZIERT.</dd><dt>Status</dt><dd>Beobachten, auf echtem Gerät prüfen.</dd></dl>
+</article>
+<article id="P-003" class="entry problems" data-type="problems" data-status="offen" data-time="2026-12-07T21:35:08+02:00" data-refs="T-0004">
+  <h3>P-003 · Kernstart (initCore) braucht ca. 1,1 s im Emulator</h3>
+  <time datetime="2026-12-07T21:35:08+02:00">2026-12-07 21:35:08+02:00</time>
+  <dl><dt>Symptom</dt><dd>Grossteil der Zeit bis zum ersten Bild liegt in core.</dd><dt>Verdacht (UNVERIFIZIERT)</dt><dd>Keystore-Zugriff, Session-Wiederherstellung (HTTP-Client/Zertifikate), Datenbank, Warteschlange.</dd><dt>Naechster Schritt</dt><dd>Teilschritte messen, dann gezielt nach hinten verschieben oder parallelisieren.</dd></dl>
+</article>
+<!-- ENTRIES-END -->
+</body>
+</html>
+
+
+

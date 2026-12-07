@@ -71,6 +71,9 @@ class PlayerBridge(private val context: Context, messenger: BinaryMessenger) {
                     Player.EVENT_MEDIA_ITEM_TRANSITION,
                     Player.EVENT_POSITION_DISCONTINUITY,
                     Player.EVENT_TIMELINE_CHANGED,
+                    // Radio: neuer Titel im Stream bzw. Verbindung gestört.
+                    Player.EVENT_MEDIA_METADATA_CHANGED,
+                    Player.EVENT_PLAYER_ERROR,
                 )
             ) {
                 sendState()
@@ -153,6 +156,11 @@ class PlayerBridge(private val context: Context, messenger: BinaryMessenger) {
                 val items = parseItems(call.argument<List<Map<String, Any?>>>("items"))
                 val index = call.argument<Int>("index") ?: 0
                 val play = call.argument<Boolean>("play") ?: true
+                // Startposition: gebraucht beim Übernehmen des Stands eines
+                // anderen Geräts. Mit setMediaItems zusammen statt eines
+                // getrennten seekTo, das sonst VOR dem (im Dienst
+                // asynchron aufgelösten) Setzen der Liste ankommen könnte.
+                val positionMs = call.argument<Number>("positionMs")?.toLong()?.coerceAtLeast(0L) ?: 0L
                 withController { c ->
                     if (items.isEmpty()) {
                         // Leere Liste: anhalten statt IllegalSeekPositionException.
@@ -160,9 +168,18 @@ class PlayerBridge(private val context: Context, messenger: BinaryMessenger) {
                         c.clearMediaItems()
                         return@withController
                     }
-                    c.setMediaItems(items, index.coerceIn(0, items.lastIndex), 0L)
+                    // play=false heißt IMMER: danach pausiert. Aufrufer sind
+                    // "Radio beenden" und "Auf anderem Gerät weiterhören"
+                    // (Stand übernehmen, nicht losspielen). ZUERST pausieren,
+                    // sonst spielte die neue Liste kurz an. WARUM nicht nur
+                    // beim Sender? Lief beim Übernehmen hier gerade Musik,
+                    // bliebe playWhenReady=true stehen und der übernommene
+                    // Titel spielte sofort los – womöglich laut, während der
+                    // Nutzer noch am anderen Gerät hört.
+                    if (!play) c.pause()
+                    c.setMediaItems(items, index.coerceIn(0, items.lastIndex), positionMs)
                     c.prepare()
-                    if (play) c.play()
+                    if (play) c.play() else c.pause()
                 }
                 result.success(null)
             }
@@ -174,7 +191,21 @@ class PlayerBridge(private val context: Context, messenger: BinaryMessenger) {
                 result.success(null)
             }
 
-            "play" -> { withController { it.play() }; result.success(null) }
+            "play" -> {
+                withController { c ->
+                    val item = c.currentMediaItem
+                    val broken = c.playbackState == Player.STATE_ENDED ||
+                        c.playbackState == Player.STATE_IDLE
+                    if (item != null && broken && LiveRadio.isStation(item)) {
+                        // Sender neu setzen: Der Dienst löst die Adresse dabei
+                        // frisch auf und verbindet neu.
+                        c.setMediaItem(item)
+                        c.prepare()
+                    }
+                    c.play()
+                }
+                result.success(null)
+            }
             "pause" -> { withController { it.pause() }; result.success(null) }
             // seekToNext/Previous statt Next/PreviousMediaItem: "Zurück" springt
             // wie bei Spotify erst an den Titelanfang, wenn > 3 s gespielt wurden.
@@ -261,6 +292,10 @@ class PlayerBridge(private val context: Context, messenger: BinaryMessenger) {
      * eindeutige Queue-Eintrags-ID aus Rust, die Suche ist also eindeutig.
      */
     private fun updateQueueKeepingCurrent(c: MediaController, items: List<MediaItem>, index: Int) {
+        // Läuft Radio, darf eine geänderte Warteschlange (Titel eingereiht,
+        // geleert, neu gemischt) den Sender nicht verdrängen. Rust hat den
+        // neuen Stand; er kommt mit "Radio beenden" in den Player.
+        if (LiveRadio.isStation(c.currentMediaItem)) return
         if (items.isEmpty()) {
             c.stop()
             c.clearMediaItems()
@@ -302,13 +337,23 @@ class PlayerBridge(private val context: Context, messenger: BinaryMessenger) {
     private fun sendState() {
         val sink = eventSink ?: return
         val c = controller ?: return
+        val item = c.currentMediaItem
+        val live = LiveRadio.isStation(item)
         val state = mapOf(
             "isPlaying" to c.isPlaying,
             "isBuffering" to (c.playbackState == Player.STATE_BUFFERING),
             "index" to c.currentMediaItemIndex,
-            "entryId" to c.currentMediaItem?.mediaId,
+            "entryId" to item?.mediaId,
+            // Titelzahl im Player: Hängt der Dienst per Autoplay Titel an,
+            // merkt Dart daran, dass es den Stand neu aus Rust holen muss.
+            "count" to c.mediaItemCount,
             "positionMs" to c.currentPosition,
-            "durationMs" to c.duration.takeIf { it > 0 },
+            // Live hat keine Länge (HLS meldet die seines Zeitfensters).
+            "durationMs" to c.duration.takeIf { it > 0 && !live },
+            // Nur bei Radiosendern gefüllt.
+            "stationName" to if (live) LiveRadio.stationName(item) else null,
+            "streamTitle" to if (live) LiveRadio.streamTitle(item) else null,
+            "error" to (c.playerError != null),
             // Zeitpunkt der Messung, damit Dart die Position hochrechnen kann.
             "timestampMs" to System.currentTimeMillis(),
         )

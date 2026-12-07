@@ -3,14 +3,17 @@ import 'package:flutter/material.dart';
 import '../../app_state.dart';
 import '../../l10n.dart';
 import '../../l10n/detail_l10n.dart';
+import '../../l10n/edit_l10n.dart';
 import '../../src/rust/api/library.dart' as rust;
 import '../../src/rust/api/local.dart' as local;
 import '../../src/rust/api/models.dart';
 import '../../theme/app_theme.dart';
 import '../actions.dart';
+import '../selection.dart';
 import '../widgets/album_widgets.dart';
 import '../widgets/context_menu.dart';
 import '../widgets/cover.dart';
+import '../widgets/star_rating.dart';
 import '../widgets/track_tile.dart';
 import 'track_list_screen.dart';
 
@@ -41,11 +44,28 @@ class _AlbumScreenState extends State<AlbumScreen> {
   late Future<_AlbumData> _future;
   Color? _color;
 
+  /// Auswahlmodus für mehrere Titel (Roadmap-Punkt 12).
+  final _selection = TrackSelection();
+
+  /// Zuletzt gezeigte Titel (für die Auswahl-Kopfzeile und -Leiste).
+  List<Track> _shown = const [];
+
   @override
   void initState() {
     super.initState();
+    _selection.addListener(_onSelection);
     _load();
   }
+
+  @override
+  void dispose() {
+    _selection
+      ..removeListener(_onSelection)
+      ..dispose();
+    super.dispose();
+  }
+
+  void _onSelection() => setState(() {});
 
   void _load() {
     _future = _fetch();
@@ -123,40 +143,76 @@ class _AlbumScreenState extends State<AlbumScreen> {
   @override
   Widget build(BuildContext context) {
     final l = L.of(context);
-    return Scaffold(
-      // AppBar liegt ÜBER dem Farbverlauf, damit die Farbe bis ganz nach oben reicht.
-      extendBodyBehindAppBar: true,
-      appBar: AppBar(backgroundColor: Colors.transparent, elevation: 0),
-      body: FutureBuilder<_AlbumData>(
-        future: _future,
-        builder: (context, snap) {
-          if (snap.hasError) {
-            final err = snap.error;
-            return Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.all(24),
-                    child: Text(
-                      err is _AlbumUnavailable ? l.albumUnavailable : '$err',
-                      textAlign: TextAlign.center,
+    final selecting = _selection.active;
+    return PopScope(
+      // Zurück-Taste beendet zuerst die Auswahl.
+      canPop: !selecting,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _selection.stop();
+      },
+      child: Scaffold(
+        // AppBar liegt ÜBER dem Farbverlauf, damit die Farbe bis ganz nach oben
+        // reicht. Beim Auswählen nicht: Dort braucht die Kopfzeile Fläche.
+        extendBodyBehindAppBar: !selecting,
+        appBar: selecting
+            ? selectionAppBar(context, _selection, _shown.length)
+            : AppBar(
+                backgroundColor: Colors.transparent,
+                elevation: 0,
+                actions: [
+                  if (_shown.isNotEmpty)
+                    IconButton(
+                      tooltip: l.select,
+                      icon: const Icon(Icons.checklist),
+                      onPressed: () => _selection.start(),
                     ),
-                  ),
-                  FilledButton(
-                    onPressed: () => setState(_load),
-                    child: Text(l.retry),
-                  ),
                 ],
               ),
-            );
-          }
-          final data = snap.data;
-          if (data == null) {
-            return const Center(child: CircularProgressIndicator());
-          }
-          return _content(context, l, data.album, _ordered(data.tracks));
-        },
+        bottomNavigationBar: selecting
+            ? SelectionActionBar(
+                selection: _selection,
+                tracks: () => _selection.pick(_shown),
+              )
+            : null,
+        body: FutureBuilder<_AlbumData>(
+          future: _future,
+          builder: (context, snap) {
+            if (snap.hasError) {
+              final err = snap.error;
+              return Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Text(
+                        err is _AlbumUnavailable ? l.albumUnavailable : '$err',
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
+                    FilledButton(
+                      onPressed: () => setState(_load),
+                      child: Text(l.retry),
+                    ),
+                  ],
+                ),
+              );
+            }
+            final data = snap.data;
+            if (data == null) {
+              return const Center(child: CircularProgressIndicator());
+            }
+            final ordered = _ordered(data.tracks);
+            if (_shown.isEmpty && ordered.isNotEmpty) {
+              // Erst nach dem Bauen setzen: Der Auswahl-Knopf oben erscheint,
+              // sobald Titel da sind.
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (mounted) setState(() => _shown = ordered);
+              });
+            }
+            return _content(context, l, data.album, ordered);
+          },
+        ),
       ),
     );
   }
@@ -234,6 +290,17 @@ class _AlbumScreenState extends State<AlbumScreen> {
                     color: theme.hintColor,
                   ),
                 ),
+                // Eigene Bewertung (wo der Server Alben bewerten kann).
+                if (canRate(StarKind.album))
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: LiveStarRating(
+                      kind: StarKind.album,
+                      id: album.id,
+                      fromServer: album.userRating,
+                      size: 22,
+                    ),
+                  ),
                 const SizedBox(height: 8),
                 // Aktionszeile: links Herz, Download, Menü; rechts Shuffle + Play.
                 Row(
@@ -288,7 +355,11 @@ class _AlbumScreenState extends State<AlbumScreen> {
                 padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
                 child: Row(
                   children: [
-                    Icon(Icons.album_outlined, size: 18, color: theme.hintColor),
+                    Icon(
+                      Icons.album_outlined,
+                      size: 18,
+                      color: theme.hintColor,
+                    ),
                     const SizedBox(width: 8),
                     Text(
                       l.discLabel(entry.key),
@@ -313,6 +384,15 @@ class _AlbumScreenState extends State<AlbumScreen> {
                 // Tippen startet das Album ab diesem Titel. Die eigene
                 // Warteschlange bleibt dabei erhalten (Spotify-Verhalten).
                 onTap: () => player.playContext(tracks, i, name: album.name),
+                selected: _selection.active ? _selection.isSelected(i) : null,
+                onSelectToggle: () => _selection.toggle(i),
+                menuExtras: [
+                  TrackMenuExtra(
+                    icon: Icons.checklist,
+                    label: l.select,
+                    onTap: () => _selection.start(i),
+                  ),
+                ],
               );
             },
           ),

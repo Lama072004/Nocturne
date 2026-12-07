@@ -1,0 +1,46 @@
+﻿<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nocturne · Architektur</title>
+<style>
+:root{color-scheme:light dark;--bg:#fff;--fg:#1b1b1f;--mut:#666;--line:#ddd;--acc:#6b4bd6}
+@media(prefers-color-scheme:dark){:root{--bg:#111114;--fg:#e8e8ee;--mut:#9a9aa6;--line:#2c2c34;--acc:#a58bff}}
+body{background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,sans-serif;max-width:900px;margin:0 auto;padding:16px}
+nav{padding-bottom:8px;border-bottom:1px solid var(--line);margin-bottom:12px}a{color:var(--acc)}
+.entry{border:1px solid var(--line);border-radius:8px;padding:8px 14px;margin:12px 0}
+.entry h3{margin:.2em 0}time{color:var(--mut);font-size:12px}dt{font-weight:600;margin-top:6px}dd{margin-left:0}
+input{width:100%;padding:8px;margin:8px 0;box-sizing:border-box}
+</style>
+</head>
+<body>
+<nav><a href="index.html">Einstieg</a> · <a href="brain.html">Brain (Kerngedächtnis)</a> · <a href="journal.html">Journal</a> · <a href="prompts.html">Prompts</a> · <a href="decisions.html">Entscheidungen</a> · <a href="problems.html">Probleme</a> · <a href="architecture.html">Architektur</a> · <a href="tests.html">Tests</a> · <a href="reviews.html">Reviews</a></nav>
+<h1>Architektur</h1>
+<input id="q" placeholder="Filtern ..." oninput="for(const e of document.querySelectorAll('.entry'))e.hidden=!e.textContent.toLowerCase().includes(this.value.toLowerCase())">
+<article id="A-001" class="entry architecture" data-type="architecture" data-status="aktiv" data-time="2026-12-07T22:00:00+02:00" data-refs="D-002,D-003,D-004,D-005,D-006">
+<h3>A-001 · Module und Datenfluss (Stand 07.12.2026)</h3>
+<time datetime="2026-12-07T22:00:00+02:00">2026-12-07 22:00:00+02:00</time>
+<p><b>Zwei Wege in den Rust-Kern:</b></p>
+<ul>
+<li>Oberfläche: Flutter &rarr; <code>flutter_rust_bridge</code> &rarr; <code>rust/src/api/*</code> &rarr; <code>rust/src/core/*</code>, <code>rust/src/server/*</code> &rarr; SQLite bzw. Server.</li>
+<li>Ohne Oberfläche: <code>PlaybackService</code> / <code>BackupJobService</code> &rarr; <code>NativeCore</code> (JNI) &rarr; <code>rust/src/jni_bridge.rs</code> &rarr; derselbe Kern.</li>
+</ul>
+<p><b>Dienst meldet über JNI:</b> Wiedergabe (<code>nativeReportPlay</code>), Autoplay (<code>nativeAutoplay</code>), Warteschlange am Server speichern (<code>nativeSyncSave</code>), Sender-Adresse und Hörzeit (<code>nativeStationStream</code>, <code>nativeRadioListen</code>), Backup (<code>nativeBackupExport/Commit/Restore</code>). Alles ereignisgesteuert, ohne Timer.</p>
+<table>
+<tr><th>Bereich</th><th>Rust</th><th>Kotlin / Dart</th><th>Tabellen</th></tr>
+<tr><td>Jahresrückblick</td><td>core/wrapped, api/wrapped</td><td>wrapped_screen, wrapped_cards</td><td>plays, radio_listens, year_reviews</td></tr>
+<tr><td>Playlists, Bewerten</td><td>core/playlist_edit, api/edits</td><td>playlist_screen, selection, ratings</td><td>pending_edits</td></tr>
+<tr><td>Pins, Ordner</td><td>api/organize</td><td>library/pins, library_screen</td><td>library_pins, playlist_folders, playlist_folder_items</td></tr>
+<tr><td>Radio, Autoplay</td><td>core/autoplay, api/radio</td><td>PlaybackService, ui/radio</td><td>library, downloads (Vorrat)</td></tr>
+<tr><td>Radiosender</td><td>core/stations, api/stations</td><td>LiveRadio, RadioClock, library/stations</td><td>meta (Senderliste), radio_listens</td></tr>
+<tr><td>Geräte-Sync</td><td>core/play_sync, api/play_sync</td><td>PlaySyncGate, play_sync_prompt</td><td>meta</td></tr>
+<tr><td>Backup</td><td>core/backup</td><td>BackupManager, BackupFiles, BackupJobService, BackupBridge, backup/backup_service</td><td>liest und ersetzt die Nutzerdaten</td></tr>
+<tr><td>Graph, Vergessene, Shuffle</td><td>core/growth, core/forgotten, core/shuffle</td><td>library_growth_chart, home_screen</td><td>library, plays</td></tr>
+<tr><td>Songtexte offline</td><td>api/library, api/downloads</td><td>download_controller</td><td>lyrics</td></tr>
+</table>
+<p>Start der App: <code>main.dart</code> lädt nur Rust, Kern, Merkzettel und <code>library/home_cache.dart</code> vor dem ersten Bild; der Rest folgt in <code>_afterFirstFrame</code>.</p>
+</article>
+<!-- ENTRIES-END -->
+</body>
+</html>

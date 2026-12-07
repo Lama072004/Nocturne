@@ -1,0 +1,59 @@
+﻿<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nocturne · Entscheidungen</title>
+<style>
+:root{color-scheme:light dark;--bg:#fff;--fg:#1b1b1f;--mut:#666;--line:#ddd;--acc:#6b4bd6}
+@media(prefers-color-scheme:dark){:root{--bg:#111114;--fg:#e8e8ee;--mut:#9a9aa6;--line:#2c2c34;--acc:#a58bff}}
+body{background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,sans-serif;max-width:900px;margin:0 auto;padding:16px}
+nav{padding-bottom:8px;border-bottom:1px solid var(--line);margin-bottom:12px}a{color:var(--acc)}
+.entry{border:1px solid var(--line);border-radius:8px;padding:8px 14px;margin:12px 0}
+.entry h3{margin:.2em 0}time{color:var(--mut);font-size:12px}dt{font-weight:600;margin-top:6px}dd{margin-left:0}
+input{width:100%;padding:8px;margin:8px 0;box-sizing:border-box}
+</style>
+</head>
+<body>
+<nav><a href="index.html">Einstieg</a> · <a href="brain.html">Brain (Kerngedächtnis)</a> · <a href="journal.html">Journal</a> · <a href="prompts.html">Prompts</a> · <a href="decisions.html">Entscheidungen</a> · <a href="problems.html">Probleme</a> · <a href="architecture.html">Architektur</a> · <a href="tests.html">Tests</a> · <a href="reviews.html">Reviews</a></nav>
+<h1>Entscheidungen</h1>
+<input id="q" placeholder="Filtern ..." oninput="for(const e of document.querySelectorAll('.entry'))e.hidden=!e.textContent.toLowerCase().includes(this.value.toLowerCase())">
+<article id="D-001" class="entry decisions" data-type="decisions" data-status="aktiv" data-time="2026-12-06T21:31:33+02:00" data-refs="">
+  <h3>D-001 · Arbeitsweise: Agenten nacheinander je Funktionsgruppe, ein Schreiber pro Bereich</h3>
+  <time datetime="2026-12-06T21:31:33+02:00">2026-12-06 21:31:33+02:00</time>
+  <dl><dt>Kontext</dt><dd>Alle Roadmap-Punkte berühren dieselben Dateien (db.rs, api/mod.rs, lib/l10n.dart, frb-Codegen).</dd><dt>Entscheidung</dt><dd>Eine Funktionsgruppe nach der anderen an einen Agenten (Rust + Dart), Reihenfolge: Jahresrückblick, Bewertung/Favoriten/Playlists/Mehrfachauswahl, Radio/Autoplay/Sender/Sync, Rest. Ein Emulator, ein Build (docs/HARNESS.md).</dd><dt>Begründung</dt><dd>Parallele Schreiber würden dieselben Dateien und die erzeugten Bindungen kaputt machen.</dd></dl>
+</article>
+<article id="D-002" class="entry decisions" data-type="decisions" data-status="aktiv" data-time="2026-12-06T22:03:26+02:00" data-refs="PR-0001">
+  <h3>D-002 · Z&#228;hlregel: R&#252;ckblick sieht alle Wiedergaben ab 30 s, Statistik/Scrobbling nur counted=1</h3>
+  <time datetime="2026-12-06T22:03:26+02:00">2026-12-06 22:03:26+02:00</time>
+  <dl><dt>Entscheidung (Agent, von Leitung übernommen)</dt><dd>Dienst meldet alle Wiedergaben ab 30 s; Rust entscheidet über db::counts_as_scrobble (halbe Länge oder 4 Min.). Alte Auswertungen filtern counted=1.</dd><dt>Konsequenz</dt><dd>JNI-Schnittstelle unverändert. Fehlt die Titellänge, gilt nur 4 Min.</dd></dl>
+</article>
+<article id="D-003" class="entry decisions" data-type="decisions" data-status="aktiv" data-time="2026-12-06T22:40:46+02:00" data-refs="PR-0001">
+  <h3>D-003 · Playlist-Bearbeitung: Abgleich vor dem Schreiben, Entfernen erst nach Ablauf von R&#252;ckg&#228;ngig</h3>
+  <time datetime="2026-12-06T22:40:46+02:00">2026-12-06 22:40:46+02:00</time>
+  <dl><dt>Entscheidung</dt><dd>Rust liest die Playlist vor Entfernen/Verschieben neu und bricht bei Abweichung ab (Subsonic entfernt nach Position). Entfernen wird erst gesendet, wenn der Rückgängig-Hinweis weg ist. Ordner und Pins lokal in library.db. Offline: Playlist-Bearbeitung gesperrt, Bewertungen/Favoriten vorgemerkt (pending_edits, je Ding letzter Wert, nach 5 Ablehnungen verworfen).</dd></dl>
+</article>
+<article id="D-004" class="entry decisions" data-type="decisions" data-status="aktiv" data-time="2026-12-07T15:11:20+02:00" data-refs="PR-0001">
+  <h3>D-004 · Autoplay nur im Dienst; Ger&#228;te-Sync ohne Timer und nie ungefragt</h3>
+  <time datetime="2026-12-07T15:11:20+02:00">2026-12-07 15:11:20+02:00</time>
+  <dl><dt>Entscheidung</dt><dd>Autoplay wird ausschließlich im PlaybackService ausgelöst (auch ohne App, kein doppeltes Anhängen). Warteschlange wird bei Pause, Titelwechsel, Ende und Wegwischen auf den Server gespeichert; gefragt wird nur bei neuerem Stand eines anderen Geräts. Nur Subsonic/Navidrome.</dd><dt>Konsequenz</dt><dd>Während laufender Wiedergabe steht auf dem Server die Position der letzten Pause bzw. des letzten Titelwechsels.</dd></dl>
+</article>
+<article id="D-005" class="entry decisions" data-type="decisions" data-status="aktiv" data-time="2026-12-07T15:41:41+02:00" data-refs="PR-0001">
+  <h3>D-005 · Radiosender kommen nie in die Warteschlange</h3>
+  <time datetime="2026-12-07T15:41:41+02:00">2026-12-07 15:41:41+02:00</time>
+  <dl><dt>Entscheidung</dt><dd>Warteschlange samt Position bleibt erhalten, Radio beenden holt sie pausiert zurück. Nach Neustart setzt Play die Musik fort, nicht das Radio. Bei Radio kein Autoplay, Sync, Scrobbling, Crossfade, Cache, Spulen. Hörzeit ohne Timer; bei hartem Prozessende geht der laufende Abschnitt verloren.</dd></dl>
+</article>
+<article id="D-006" class="entry decisions" data-type="decisions" data-status="aktiv" data-time="2026-12-07T16:19:43+02:00" data-refs="PR-0001">
+  <h3>D-006 · Backup: JobScheduler statt WorkManager, reines JSON, Frage vor dem Login</h3>
+  <time datetime="2026-12-07T16:19:43+02:00">2026-12-07 16:19:43+02:00</time>
+  <dl><dt>Entscheidung</dt><dd>Android-JobScheduler (keine neue Abhängigkeit); Backup als versionierte JSON-Datei ohne Pfade; keine Zugangsdaten; Wiederherstellen prüft alles und ersetzt in einer Transaktion; Auto-Backup-Frage vor dem Login, Bestandsnutzer sehen sie einmal.</dd></dl>
+</article>
+<!-- ENTRIES-END -->
+</body>
+</html>
+
+
+
+
+
+

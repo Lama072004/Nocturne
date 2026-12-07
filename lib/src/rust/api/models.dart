@@ -6,7 +6,7 @@
 import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 class Album {
   final String id;
@@ -19,6 +19,9 @@ class Album {
   final int? durationSecs;
   final bool starred;
 
+  /// Eigene Bewertung 1–5, falls der Server Alben bewerten kann.
+  final int? userRating;
+
   const Album({
     required this.id,
     required this.name,
@@ -29,6 +32,7 @@ class Album {
     this.songCount,
     this.durationSecs,
     required this.starred,
+    this.userRating,
   });
 
   static Future<Album> default_() =>
@@ -44,7 +48,8 @@ class Album {
       year.hashCode ^
       songCount.hashCode ^
       durationSecs.hashCode ^
-      starred.hashCode;
+      starred.hashCode ^
+      userRating.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -59,7 +64,8 @@ class Album {
           year == other.year &&
           songCount == other.songCount &&
           durationSecs == other.durationSecs &&
-          starred == other.starred;
+          starred == other.starred &&
+          userRating == other.userRating;
 }
 
 class AlbumDetail {
@@ -87,12 +93,16 @@ class Artist {
   final int? albumCount;
   final bool starred;
 
+  /// Eigene Bewertung 1–5, falls der Server Künstler bewerten kann.
+  final int? userRating;
+
   const Artist({
     required this.id,
     required this.name,
     this.coverArtId,
     this.albumCount,
     required this.starred,
+    this.userRating,
   });
 
   static Future<Artist> default_() =>
@@ -104,7 +114,8 @@ class Artist {
       name.hashCode ^
       coverArtId.hashCode ^
       albumCount.hashCode ^
-      starred.hashCode;
+      starred.hashCode ^
+      userRating.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -115,7 +126,8 @@ class Artist {
           name == other.name &&
           coverArtId == other.coverArtId &&
           albumCount == other.albumCount &&
-          starred == other.starred;
+          starred == other.starred &&
+          userRating == other.userRating;
 }
 
 class ArtistDetail {
@@ -137,6 +149,9 @@ class ArtistDetail {
 }
 
 /// Eine Zeile Songtext.
+///
+/// `Serialize`/`Deserialize`: Songtexte heruntergeladener Titel liegen für
+/// die Offline-Anzeige in der Datenbank (Tabelle `lyrics`, Schema v5).
 class LyricLine {
   /// Startzeit in ms. `None` bei nicht synchronisierten Texten.
   final int? startMs;
@@ -186,6 +201,12 @@ class Playlist {
   final String? coverArtId;
   final String? owner;
 
+  /// `true`, wenn der angemeldete Nutzer diese Playlist NICHT ändern darf
+  /// (fremde Playlist, Smart-Playlist des Servers, nur geteilt zum Lesen).
+  /// Die App blendet dann alle Bearbeiten-Knöpfe aus, statt erst beim
+  /// Speichern mit einem Fehler zu scheitern.
+  final bool readOnly;
+
   const Playlist({
     required this.id,
     required this.name,
@@ -193,6 +214,7 @@ class Playlist {
     this.durationSecs,
     this.coverArtId,
     this.owner,
+    required this.readOnly,
   });
 
   static Future<Playlist> default_() =>
@@ -205,7 +227,8 @@ class Playlist {
       songCount.hashCode ^
       durationSecs.hashCode ^
       coverArtId.hashCode ^
-      owner.hashCode;
+      owner.hashCode ^
+      readOnly.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -217,7 +240,8 @@ class Playlist {
           songCount == other.songCount &&
           durationSecs == other.durationSecs &&
           coverArtId == other.coverArtId &&
-          owner == other.owner;
+          owner == other.owner &&
+          readOnly == other.readOnly;
 }
 
 class PlaylistDetail {
@@ -237,6 +261,9 @@ class PlaylistDetail {
           playlist == other.playlist &&
           tracks == other.tracks;
 }
+
+/// Wovon ein Radio ausgeht (Menüeintrag „Radio“ bei Titel, Album, Künstler).
+enum RadioSeedKind { track, album, artist }
 
 /// Wiederholen wie bei Spotify.
 enum RepeatMode {
@@ -312,6 +339,94 @@ class SearchResult {
           artists == other.artists &&
           albums == other.albums &&
           tracks == other.tracks;
+}
+
+/// Was der angebundene Server beim Bearbeiten kann.
+///
+/// WARUM als eigener Typ? Die Oberfläche soll Knöpfe für Dinge, die ein
+/// Server nicht kann, gar nicht erst zeigen (statt sie anzubieten und dann
+/// mit einem Fehler zu scheitern). Die Antwort hängt nur von der Server-Art
+/// ab und kommt deshalb sofort, ohne Netz.
+class ServerCapabilities {
+  /// `None` = nicht angemeldet.
+  final ServerKind? kind;
+
+  /// Titel entfernen, umbenennen, löschen.
+  final bool editPlaylists;
+
+  /// Titel per Ziehen umsortieren.
+  final bool reorderPlaylists;
+
+  /// Kann der Server eine LEERE Playlist anlegen? (Plex nicht.)
+  final bool emptyPlaylists;
+  final bool rateTracks;
+  final bool rateAlbums;
+  final bool rateArtists;
+
+  /// Kann der Server Playlist-Ordner speichern? Bei keinem der vier
+  /// unterstützten Server-Arten der Fall: Ordner liegen dann nur in der App.
+  final bool serverPlaylistFolders;
+
+  /// Plex kennt kein eigenes "Favorit": 5 Sterne und Herz sind dort
+  /// dasselbe. Die Oberfläche weist darauf hin.
+  final bool ratingIsFavorite;
+
+  /// Kann der Server ähnliche Titel liefern (Radio, Autoplay „ähnlich“)?
+  /// Ohne diese Fähigkeit weicht die App auf gleiches Genre/gleichen
+  /// Künstler/Zufall aus und SAGT das.
+  final bool similarTracks;
+
+  /// Kann der Server die Warteschlange für „auf anderem Gerät
+  /// weiterhören“ speichern? (Nur Subsonic: savePlayQueue/getPlayQueue.)
+  final bool playQueueSync;
+
+  const ServerCapabilities({
+    this.kind,
+    required this.editPlaylists,
+    required this.reorderPlaylists,
+    required this.emptyPlaylists,
+    required this.rateTracks,
+    required this.rateAlbums,
+    required this.rateArtists,
+    required this.serverPlaylistFolders,
+    required this.ratingIsFavorite,
+    required this.similarTracks,
+    required this.playQueueSync,
+  });
+
+  static Future<ServerCapabilities> default_() =>
+      RustLib.instance.api.crateApiModelsServerCapabilitiesDefault();
+
+  @override
+  int get hashCode =>
+      kind.hashCode ^
+      editPlaylists.hashCode ^
+      reorderPlaylists.hashCode ^
+      emptyPlaylists.hashCode ^
+      rateTracks.hashCode ^
+      rateAlbums.hashCode ^
+      rateArtists.hashCode ^
+      serverPlaylistFolders.hashCode ^
+      ratingIsFavorite.hashCode ^
+      similarTracks.hashCode ^
+      playQueueSync.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ServerCapabilities &&
+          runtimeType == other.runtimeType &&
+          kind == other.kind &&
+          editPlaylists == other.editPlaylists &&
+          reorderPlaylists == other.reorderPlaylists &&
+          emptyPlaylists == other.emptyPlaylists &&
+          rateTracks == other.rateTracks &&
+          rateAlbums == other.rateAlbums &&
+          rateArtists == other.rateArtists &&
+          serverPlaylistFolders == other.serverPlaylistFolders &&
+          ratingIsFavorite == other.ratingIsFavorite &&
+          similarTracks == other.similarTracks &&
+          playQueueSync == other.playQueueSync;
 }
 
 class ServerInfo {
@@ -393,6 +508,45 @@ class Starred {
           tracks == other.tracks;
 }
 
+/// Ein Internet-Radiosender, wie er in Navidrome eingetragen ist (Subsonic
+/// `getInternetRadioStations`). Kein Titel: Er hat keine Länge, lässt sich
+/// nicht laden und kommt nie in die Warteschlange.
+///
+/// `Serialize`: Die Liste wird lokal zwischengespeichert, damit sie offline
+/// (ausgegraut) und für den Wiedergabe-Dienst verfügbar ist.
+class Station {
+  final String id;
+  final String name;
+  final String streamUrl;
+
+  /// Webseite des Senders, falls angegeben.
+  final String? homePageUrl;
+
+  const Station({
+    required this.id,
+    required this.name,
+    required this.streamUrl,
+    this.homePageUrl,
+  });
+
+  static Future<Station> default_() =>
+      RustLib.instance.api.crateApiModelsStationDefault();
+
+  @override
+  int get hashCode =>
+      id.hashCode ^ name.hashCode ^ streamUrl.hashCode ^ homePageUrl.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is Station &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          name == other.name &&
+          streamUrl == other.streamUrl &&
+          homePageUrl == other.homePageUrl;
+}
+
 class Track {
   final String id;
   final String title;
@@ -420,6 +574,13 @@ class Track {
   /// Wann der Titel zur Bibliothek kam (Unix-Sekunden).
   final PlatformInt64? addedAt;
 
+  /// Album-Künstler (bei Samplern z. B. „Various Artists“), falls der
+  /// Server ihn liefert. Gebraucht für Autoplay („gleicher Album-Künstler“).
+  /// Fehlt er (ältere gespeicherte Titel, Server ohne Angabe), nimmt die
+  /// Logik ersatzweise `artist`. `serde(default)` oben: alte JSON-Zeilen
+  /// in der Datenbank bleiben lesbar.
+  final String? albumArtist;
+
   const Track({
     required this.id,
     required this.title,
@@ -438,6 +599,7 @@ class Track {
     this.userRating,
     this.playCount,
     this.addedAt,
+    this.albumArtist,
   });
 
   static Future<Track> default_() =>
@@ -461,7 +623,8 @@ class Track {
       replayGain.hashCode ^
       userRating.hashCode ^
       playCount.hashCode ^
-      addedAt.hashCode;
+      addedAt.hashCode ^
+      albumArtist.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -484,5 +647,6 @@ class Track {
           replayGain == other.replayGain &&
           userRating == other.userRating &&
           playCount == other.playCount &&
-          addedAt == other.addedAt;
+          addedAt == other.addedAt &&
+          albumArtist == other.albumArtist;
 }

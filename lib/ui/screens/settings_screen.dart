@@ -3,13 +3,21 @@ import 'package:flutter/material.dart';
 import '../../app_state.dart';
 import '../../downloads/auto_sync.dart';
 import '../../l10n.dart';
+import '../../l10n/backup_l10n.dart';
+import '../../l10n/insights_l10n.dart';
+import '../../l10n/radio_l10n.dart';
+import '../../library/home_cache.dart';
+import '../../src/rust/api/edits.dart' as edits;
 import '../../src/rust/api/library.dart' as rust;
 import '../../src/rust/api/settings.dart';
 import '../../theme/app_theme.dart';
 import '../actions.dart';
+import '../widgets/backup_settings.dart';
+import '../widgets/library_growth_chart.dart';
 import 'equalizer_screen.dart';
 
-/// Einstellungen: Design, Klangqualität, Offline und Wischgesten.
+/// Einstellungen: Design, Klangqualität, Offline, Wischgesten, Sichern und
+/// (zugeklappt) das Wachstum der Bibliothek.
 ///
 /// Jede Änderung wird sofort gespeichert (kein "Speichern"-Knopf). Die
 /// Seite hört auf `AppState.settings` und zeigt deshalb immer den Stand, der
@@ -114,6 +122,15 @@ class SettingsScreen extends StatelessWidget {
               _Section(l.t('Wiedergabe', 'Playback')),
               const _CrossfadeTile(),
 
+              // Autoplay (Roadmap Punkt 2). Standard AUS. Die Unterpunkte
+              // erscheinen nur, wenn Autoplay an ist – sonst wäre der
+              // Abschnitt für alle, die es nicht nutzen, nur Lärm.
+              _Section(l.autoplaySection),
+              ..._autoplayTiles(l, s, save),
+
+              // Auf anderem Gerät weiterhören (Roadmap Punkt 3).
+              _playSyncTile(l, s, save),
+
               _Section(l.quality),
               _QualityTile(
                 label: l.qualityWifi,
@@ -197,12 +214,19 @@ class SettingsScreen extends StatelessWidget {
               _SwipeSetTile(
                 title: l.swipeTrackRows,
                 value: s.swipes.trackRows,
+                // Titel lassen sich nicht anpinnen (nur Sammlungen).
+                allowed: (a) =>
+                    a != SwipeAction.togglePin &&
+                    a != SwipeAction.removeFromQueue,
                 onChanged: (v) =>
                     save(s.copyWith(swipes: s.swipes.copyWith(trackRows: v))),
               ),
               _SwipeSetTile(
                 title: l.swipeCollectionRows,
                 value: s.swipes.collectionRows,
+                allowed: (a) =>
+                    a != SwipeAction.removeFromQueue &&
+                    a != SwipeAction.goToAlbum,
                 onChanged: (v) => save(
                   s.copyWith(swipes: s.swipes.copyWith(collectionRows: v)),
                 ),
@@ -210,6 +234,7 @@ class SettingsScreen extends StatelessWidget {
               _SwipeSetTile(
                 title: l.swipeQueueRows,
                 value: s.swipes.queueRows,
+                allowed: (a) => a != SwipeAction.togglePin,
                 onChanged: (v) =>
                     save(s.copyWith(swipes: s.swipes.copyWith(queueRows: v))),
               ),
@@ -266,6 +291,20 @@ class SettingsScreen extends StatelessWidget {
                 ],
               ),
 
+              // Sichern und Wiederherstellen (Roadmap Punkt 7).
+              _Section(l.backupSection),
+              const BackupSettings(),
+
+              // Wachstum der Bibliothek (Roadmap Punkt 6): zugeklappt, und
+              // gerechnet wird erst beim Aufklappen (siehe LibraryGrowthChart).
+              const Divider(height: 1),
+              ExpansionTile(
+                leading: const Icon(Icons.show_chart),
+                title: Text(l.growthTitle),
+                subtitle: Text(l.growthSubtitle),
+                children: const [LibraryGrowthChart()],
+              ),
+
               const Divider(height: 32),
               ListTile(
                 leading: const Icon(Icons.logout),
@@ -273,6 +312,8 @@ class SettingsScreen extends StatelessWidget {
                 onTap: () async {
                   final nav = Navigator.of(context, rootNavigator: true);
                   await rust.logout();
+                  // Zwischengespeicherte Startseite des Kontos mit löschen.
+                  await HomeCache.instance.clear();
                   app.loggedIn.value = false;
                   // Zurück bis zur Wurzel, dort erscheint dann die Anmeldung.
                   nav.popUntil((r) => r.isFirst);
@@ -421,6 +462,97 @@ class _CrossfadeTileState extends State<_CrossfadeTile> {
   }
 }
 
+/// Autoplay-Einstellungen. Eigene Funktion, damit `build` lesbar bleibt.
+List<Widget> _autoplayTiles(
+  L l,
+  AppSettings s,
+  void Function(AppSettings) save,
+) {
+  // Kann der Server ähnliche Titel liefern? Wenn nicht, sagen wir das bei
+  // „Ähnlich“ offen, statt „ähnlich“ vorzutäuschen.
+  final caps = edits.serverCapabilities();
+  final similar = s.autoplayStrategy == AutoplayStrategy.similar;
+  return [
+    SwitchListTile(
+      title: Text(l.autoplay),
+      subtitle: Text(l.autoplayHint),
+      value: s.autoplay,
+      onChanged: (v) => save(s.copyWith(autoplay: v)),
+    ),
+    if (s.autoplay) ...[
+      _Choice<int>(
+        label: l.autoplayCount,
+        // Feste Stufen; ein von Hand verbogener Wert wird als 5 angezeigt.
+        value: const [3, 5, 10, 20].contains(s.autoplayCount)
+            ? s.autoplayCount
+            : 5,
+        values: const [3, 5, 10, 20],
+        name: l.autoplayCountValue,
+        onChanged: (v) => save(s.copyWith(autoplayCount: v)),
+      ),
+      SwitchListTile(
+        title: Text(l.autoplayAlbums),
+        subtitle: Text(l.autoplayAlbumsHint),
+        value: s.autoplayAlbums,
+        onChanged: (v) => save(s.copyWith(autoplayAlbums: v)),
+      ),
+      _Choice<AutoplayStrategy>(
+        label: l.autoplayStrategy,
+        value: s.autoplayStrategy,
+        values: AutoplayStrategy.values,
+        name: (v) => switch (v) {
+          AutoplayStrategy.similar => l.autoplaySimilar,
+          AutoplayStrategy.random => l.autoplayRandom,
+        },
+        onChanged: (v) => save(s.copyWith(autoplayStrategy: v)),
+      ),
+      if (similar)
+        ListTile(
+          dense: true,
+          subtitle: Text(
+            caps.kind != null && !caps.similarTracks
+                ? l.autoplayNoSimilarServer
+                : l.autoplaySimilarHint,
+          ),
+        ),
+      // „Nur ähnliche“ ergibt nur bei „Ähnlich“ Sinn.
+      if (similar)
+        SwitchListTile(
+          title: Text(l.autoplayOnlySimilar),
+          subtitle: Text(l.autoplayOnlySimilarHint),
+          value: s.autoplayOnlySimilar,
+          onChanged: (v) => save(s.copyWith(autoplayOnlySimilar: v)),
+        ),
+      SwitchListTile(
+        title: Text(l.autoplayAllowDuplicates),
+        subtitle: Text(l.autoplayAllowDuplicatesHint),
+        value: s.autoplayAllowDuplicates,
+        onChanged: (v) => save(s.copyWith(autoplayAllowDuplicates: v)),
+      ),
+    ],
+  ];
+}
+
+/// Schalter „Auf anderen Geräten weiterhören“. Kann der Server es nicht
+/// (Jellyfin, Emby, Plex), ist er ausgegraut und sagt das – ehrlich statt
+/// eines Schalters, der nichts tut.
+Widget _playSyncTile(
+  L l,
+  AppSettings s,
+  void Function(AppSettings) save,
+) {
+  final caps = edits.serverCapabilities();
+  final supported = caps.kind == null || caps.playQueueSync;
+  return SwitchListTile(
+    title: Text(l.playSyncSetting),
+    subtitle: Text(supported ? l.playSyncHint : l.playSyncUnsupported),
+    value: supported && s.playQueueSync,
+    onChanged: supported
+        ? (v) => save(s.copyWith(playQueueSync: v))
+        : null,
+  );
+}
+
 class _Section extends StatelessWidget {
   const _Section(this.title);
   final String title;
@@ -545,11 +677,15 @@ class _SwipeSetTile extends StatelessWidget {
     required this.title,
     required this.value,
     required this.onChanged,
+    this.allowed,
   });
 
   final String title;
   final SwipeSet value;
   final void Function(SwipeSet) onChanged;
+
+  /// Welche Aktionen hier wählbar sind; `null` = alle.
+  final bool Function(SwipeAction)? allowed;
 
   @override
   Widget build(BuildContext context) {
@@ -561,7 +697,13 @@ class _SwipeSetTile extends StatelessWidget {
     ) => _Choice<SwipeAction>(
       label: label,
       value: current,
-      values: SwipeAction.values,
+      // Nur Aktionen anbieten, die auf dieser Zeilenart etwas tun (z. B.
+      // „Anpinnen“ nicht bei Titeln). Der aktuelle Wert bleibt immer in der
+      // Liste, sonst stürzt die Auswahl bei einem alten Wert ab.
+      values: [
+        for (final a in SwipeAction.values)
+          if (a == current || (allowed?.call(a) ?? true)) a,
+      ],
       name: l.swipeActionName,
       onChanged: (a) => onChanged(apply(a)),
     );

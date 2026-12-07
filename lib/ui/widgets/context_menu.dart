@@ -2,10 +2,16 @@ import 'package:flutter/material.dart';
 
 import '../../app_state.dart';
 import '../../l10n.dart';
+import '../../l10n/edit_l10n.dart';
+import '../../l10n/radio_l10n.dart';
+import '../../src/rust/api/edits.dart' as edits;
 import '../../src/rust/api/models.dart';
+import '../../src/rust/api/organize.dart' show PinKind;
 import '../../src/rust/api/settings.dart';
 import '../actions.dart';
+import '../radio.dart';
 import 'cover.dart';
+import 'star_rating.dart';
 import 'swipe_row.dart';
 
 /// Kontextmenü als Blatt von unten, wie bei Spotify (Drei-Punkte-Menü oder
@@ -19,15 +25,32 @@ import 'swipe_row.dart';
 ///
 /// Die Aktionen selbst laufen über [runSwipeAction] – dieselbe Stelle wie
 /// bei den Gesten. Eine Aktion verhält sich also immer gleich, egal wie sie
-/// ausgelöst wurde.
+/// ausgelöst wurde. Unter der Kopfzeile stehen, wo der Server es kann, die
+/// Sterne zum Bewerten (ein Tipp statt eines Umwegs über ein zweites Blatt).
+
+/// Zusätzlicher Menüeintrag, den eine Seite mitgibt (z. B. „Aus Playlist
+/// entfernen“ in der eigenen Playlist).
+class TrackMenuExtra {
+  const TrackMenuExtra({required this.icon, required this.label, required this.onTap});
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+}
+
+/// Ein Eintrag des Menüs: Symbol, Text, was beim Tippen passiert.
+typedef _Entry = (IconData icon, String label, VoidCallback onTap);
 
 /// Kopfzeile des Menüs: Cover, Titel, Untertitel.
 class _MenuHeader extends StatelessWidget {
-  const _MenuHeader({required this.coverId, required this.title, this.subtitle});
+  const _MenuHeader({required this.coverId, required this.title, this.subtitle, this.round = false});
 
   final String? coverId;
   final String title;
   final String? subtitle;
+
+  /// Rund = Künstler (wie in den Listen).
+  final bool round;
 
   @override
   Widget build(BuildContext context) {
@@ -36,7 +59,10 @@ class _MenuHeader extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
       child: Row(
         children: [
-          Cover(coverId: coverId, size: 52),
+          if (round)
+            ClipOval(child: Cover(coverId: coverId, size: 52, radius: 0))
+          else
+            Cover(coverId: coverId, size: 52),
           const SizedBox(width: 12),
           Expanded(
             child: Column(
@@ -64,44 +90,73 @@ class _MenuHeader extends StatelessWidget {
   }
 }
 
+/// Kann der angemeldete Server diese Art bewerten?
+bool canRate(StarKind kind) {
+  final caps = edits.serverCapabilities();
+  return switch (kind) {
+    StarKind.track => caps.rateTracks,
+    StarKind.album => caps.rateAlbums,
+    StarKind.artist => caps.rateArtists,
+  };
+}
+
 /// Öffnet das Menü für einen einzelnen Titel.
 ///
 /// [queueIndex] ist gesetzt, wenn das Menü aus der Warteschlange kommt; dann
-/// gibt es zusätzlich "Aus Warteschlange entfernen".
-Future<void> showTrackMenu(BuildContext context, Track track, {int? queueIndex}) {
+/// gibt es zusätzlich "Aus Warteschlange entfernen". [extras] hängt die
+/// aufrufende Seite an (z. B. „Auswählen“, „Aus Playlist entfernen“).
+Future<void> showTrackMenu(
+  BuildContext context,
+  Track track, {
+  int? queueIndex,
+  List<TrackMenuExtra>? extras,
+}) {
   final l = L.of(context);
   final app = AppState.instance;
   final starred = app.favorites.isTrackStarred(track);
   final downloaded = app.downloads.isKnown(track.id);
 
+  void run(SwipeAction action) => runSwipeAction(
+    context,
+    action,
+    tracks: () async => [track],
+    queueIndex: queueIndex,
+    favorite: (kind: StarKind.track, id: track.id, starred: starred),
+  );
+
   // Reihenfolge wie bei Spotify: das Häufigste zuerst.
-  final entries = <(SwipeAction, IconData, String)>[
-    (SwipeAction.addToQueue, Icons.queue_music, l.swipeActionName(SwipeAction.addToQueue)),
+  final entries = <_Entry>[
+    (Icons.queue_music, l.swipeActionName(SwipeAction.addToQueue), () => run(SwipeAction.addToQueue)),
     (
-      SwipeAction.toggleFavorite,
       starred ? Icons.favorite : Icons.favorite_border,
       starred ? l.removeFavorite : l.addFavorite,
+      () => run(SwipeAction.toggleFavorite),
     ),
-    (SwipeAction.addToPlaylist, Icons.playlist_add, l.addToPlaylistTitle),
-    if (!downloaded) (SwipeAction.download, Icons.download_outlined, l.swipeActionName(SwipeAction.download)),
-    if (track.albumId != null) (SwipeAction.goToAlbum, Icons.album_outlined, l.swipeActionName(SwipeAction.goToAlbum)),
+    (Icons.playlist_add, l.addToPlaylistTitle, () => run(SwipeAction.addToPlaylist)),
+    // Radio: 20 ähnliche Titel als neue Warteschlange (Roadmap Punkt 2).
+    // Immer sichtbar: Ohne Server-Ähnlichkeit (Plex, offline) kommt
+    // benannter Ersatz, siehe startRadio.
+    (
+      Icons.radio_outlined,
+      l.radio,
+      () => startRadio(context, kind: RadioSeedKind.track, id: track.id, name: track.title, seed: track),
+    ),
+    if (!downloaded)
+      (Icons.download_outlined, l.swipeActionName(SwipeAction.download), () => run(SwipeAction.download)),
+    if (track.albumId != null)
+      (Icons.album_outlined, l.swipeActionName(SwipeAction.goToAlbum), () => run(SwipeAction.goToAlbum)),
     if (track.artistId != null)
-      (SwipeAction.goToArtist, Icons.person_outline, l.swipeActionName(SwipeAction.goToArtist)),
+      (Icons.person_outline, l.swipeActionName(SwipeAction.goToArtist), () => run(SwipeAction.goToArtist)),
     if (queueIndex != null)
-      (SwipeAction.removeFromQueue, Icons.remove_circle_outline, l.removeFromQueueAction),
+      (Icons.remove_circle_outline, l.removeFromQueueAction, () => run(SwipeAction.removeFromQueue)),
+    for (final e in extras ?? const <TrackMenuExtra>[]) (e.icon, e.label, e.onTap),
   ];
 
   return _showMenu(
     context,
     header: _MenuHeader(coverId: track.coverArtId, title: track.title, subtitle: track.artist),
+    rating: canRate(StarKind.track) ? (kind: StarKind.track, id: track.id, fromServer: track.userRating) : null,
     entries: entries,
-    run: (action) => runSwipeAction(
-      context,
-      action,
-      tracks: () async => [track],
-      queueIndex: queueIndex,
-      favorite: (kind: StarKind.track, id: track.id, starred: starred),
-    ),
   );
 }
 
@@ -114,36 +169,101 @@ Future<void> showAlbumMenu(
   final l = L.of(context);
   final app = AppState.instance;
   final starred = app.favorites.isStarred(StarKind.album, album.id, album.starred);
+  final pinned = app.pins.isPinned(PinKind.album, album.id);
+
+  void run(SwipeAction action) => runSwipeAction(
+    context,
+    action,
+    tracks: tracks,
+    favorite: (kind: StarKind.album, id: album.id, starred: starred),
+    pin: (kind: PinKind.album, id: album.id, name: album.name, coverArtId: album.coverArtId),
+  );
+
   return _showMenu(
     context,
     header: _MenuHeader(coverId: album.coverArtId, title: album.name, subtitle: album.artist),
+    rating: canRate(StarKind.album) ? (kind: StarKind.album, id: album.id, fromServer: album.userRating) : null,
     entries: [
-      (SwipeAction.addToQueue, Icons.queue_music, l.swipeActionName(SwipeAction.addToQueue)),
+      (Icons.queue_music, l.swipeActionName(SwipeAction.addToQueue), () => run(SwipeAction.addToQueue)),
       (
-        SwipeAction.toggleFavorite,
         starred ? Icons.favorite : Icons.favorite_border,
         starred ? l.removeFavorite : l.addFavorite,
+        () => run(SwipeAction.toggleFavorite),
       ),
-      (SwipeAction.download, Icons.download_outlined, l.swipeActionName(SwipeAction.download)),
-      (SwipeAction.addToPlaylist, Icons.playlist_add, l.addToPlaylistTitle),
+      (pinned ? Icons.push_pin : Icons.push_pin_outlined, pinned ? l.unpin : l.pin, () => run(SwipeAction.togglePin)),
+      (Icons.download_outlined, l.swipeActionName(SwipeAction.download), () => run(SwipeAction.download)),
+      (Icons.playlist_add, l.addToPlaylistTitle, () => run(SwipeAction.addToPlaylist)),
+      (
+        Icons.radio_outlined,
+        l.radio,
+        () => startRadio(context, kind: RadioSeedKind.album, id: album.id, name: album.name),
+      ),
       if (album.artistId != null)
-        (SwipeAction.goToArtist, Icons.person_outline, l.swipeActionName(SwipeAction.goToArtist)),
+        (Icons.person_outline, l.swipeActionName(SwipeAction.goToArtist), () => run(SwipeAction.goToArtist)),
     ],
-    run: (action) => runSwipeAction(
-      context,
-      action,
-      tracks: tracks,
-      favorite: (kind: StarKind.album, id: album.id, starred: starred),
-    ),
   );
 }
+
+/// Menü für einen Künstler: Favorit, Anpinnen, Bewerten, Radio.
+///
+/// Absichtlich ohne „Zur Warteschlange“/„Herunterladen“: Dafür müssten alle
+/// Alben des Künstlers geladen werden – das bleibt der Künstlerseite
+/// vorbehalten, wo man sieht, was man bekommt.
+Future<void> showArtistMenu(BuildContext context, Artist artist) {
+  final l = L.of(context);
+  final app = AppState.instance;
+  final starred = app.favorites.isStarred(StarKind.artist, artist.id, artist.starred);
+  final pinned = app.pins.isPinned(PinKind.artist, artist.id);
+
+  void run(SwipeAction action) => runSwipeAction(
+    context,
+    action,
+    tracks: () async => const <Track>[],
+    favorite: (kind: StarKind.artist, id: artist.id, starred: starred),
+    pin: (kind: PinKind.artist, id: artist.id, name: artist.name, coverArtId: artist.coverArtId),
+  );
+
+  return _showMenu(
+    context,
+    header: _MenuHeader(coverId: artist.coverArtId, title: artist.name, round: true),
+    rating: canRate(StarKind.artist) ? (kind: StarKind.artist, id: artist.id, fromServer: artist.userRating) : null,
+    entries: [
+      (
+        starred ? Icons.favorite : Icons.favorite_border,
+        starred ? l.removeFavorite : l.addFavorite,
+        () => run(SwipeAction.toggleFavorite),
+      ),
+      (pinned ? Icons.push_pin : Icons.push_pin_outlined, pinned ? l.unpin : l.pin, () => run(SwipeAction.togglePin)),
+      (
+        Icons.radio_outlined,
+        l.radio,
+        () => startRadio(context, kind: RadioSeedKind.artist, id: artist.id, name: artist.name),
+      ),
+    ],
+  );
+}
+
+/// Allgemeines Menü mit eigener Kopfzeile und frei gewählten Einträgen
+/// (z. B. für Playlists in der Bibliothek).
+Future<void> showSimpleMenu(
+  BuildContext context, {
+  required String title,
+  String? subtitle,
+  String? coverId,
+  required List<TrackMenuExtra> entries,
+}) => _showMenu(
+  context,
+  header: _MenuHeader(coverId: coverId, title: title, subtitle: subtitle),
+  entries: [for (final e in entries) (e.icon, e.label, e.onTap)],
+);
 
 Future<void> _showMenu(
   BuildContext context, {
   required Widget header,
-  required List<(SwipeAction, IconData, String)> entries,
-  required void Function(SwipeAction action) run,
+  required List<_Entry> entries,
+  ({StarKind kind, String id, int? fromServer})? rating,
 }) {
+  final ratings = AppState.instance.ratings;
   return showModalBottomSheet<void>(
     context: context,
     // Über Tab-Leiste und Mini-Player legen.
@@ -155,8 +275,20 @@ Future<void> _showMenu(
         shrinkWrap: true,
         children: [
           header,
+          if (rating != null)
+            // Sterne direkt im Menü: ein Tipp bewertet, das Menü bleibt offen,
+            // damit man sieht, was gesetzt wurde.
+            Center(
+              child: ListenableBuilder(
+                listenable: ratings,
+                builder: (_, _) => StarRating(
+                  value: ratings.rating(rating.kind, rating.id, rating.fromServer),
+                  onChanged: (v) => rateWithFeedback(context, rating.kind, rating.id, v),
+                ),
+              ),
+            ),
           const Divider(height: 1),
-          for (final (action, icon, label) in entries)
+          for (final (icon, label, onTap) in entries)
             ListTile(
               leading: Icon(icon),
               title: Text(label),
@@ -165,7 +297,7 @@ Future<void> _showMenu(
                 // Aktion braucht den Context der Seite darunter (für
                 // Navigation und Hinweise), nicht den des Blatts.
                 Navigator.of(sheetContext).pop();
-                run(action);
+                onTap();
               },
             ),
           const SizedBox(height: 8),

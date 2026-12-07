@@ -11,14 +11,17 @@
 //! ```text
 //! root
 //! ├── recent      Zuletzt gehört      -> Alben
-//! ├── playlists   Playlists           -> Playlists und Smart-Playlists
+//! ├── playlists   Playlists           -> Playlists und Smart-Playlists,
+//! │                                      davor der Ordner „Radiosender“
+//! │                                      (nur wenn es welche gibt)
 //! ├── albums      Alben               -> Alben (aus der lokalen Kopie)
 //! └── downloads   Heruntergeladen     -> Titel
 //! ```
 //!
 //! Höchstens vier Einträge auf der obersten Ebene und höchstens drei Ebenen
 //! tief: Das sind die Vorgaben von Android Auto, damit man beim Fahren
-//! nicht lange suchen muss.
+//! nicht lange suchen muss. Deshalb bekommen die Radiosender keinen fünften
+//! Ordner auf der obersten Ebene, sondern liegen unter „Playlists“.
 //!
 //! # IDs
 //! Jeder Eintrag hat eine Text-ID, aus der sich ablesen lässt, was er ist:
@@ -57,6 +60,8 @@ const RECENT: &str = "recent";
 const PLAYLISTS: &str = "playlists";
 const ALBUMS: &str = "albums";
 const DOWNLOADS: &str = "downloads";
+/// Ordner der Radiosender (die Einträge selbst heißen `station:<id>`).
+const STATIONS: &str = "stations";
 /// Ergebnisse der letzten Sprachsuche.
 const SEARCH: &str = "search";
 
@@ -224,6 +229,9 @@ fn children_inner(parent: &str, german: bool) -> Result<Vec<BrowseItem>> {
         }
         PLAYLISTS => {
             let mut out: Vec<BrowseItem> = Vec::new();
+            if !crate::api::stations::browse_stations().is_empty() {
+                out.push(folder(STATIONS, &name("Radiosender", "Radio stations")));
+            }
             // Smart-Playlists zuerst: Sie liegen lokal und gehen immer.
             for p in db::smart_playlists()? {
                 out.push(BrowseItem {
@@ -256,6 +264,18 @@ fn children_inner(parent: &str, german: bool) -> Result<Vec<BrowseItem>> {
             .iter()
             .take(MAX_ITEMS)
             .map(album_item)
+            .collect()),
+        STATIONS => Ok(crate::api::stations::browse_stations()
+            .into_iter()
+            .take(MAX_ITEMS)
+            .map(|s| BrowseItem {
+                id: format!("{}{}", crate::api::stations::MEDIA_PREFIX, s.id),
+                title: s.name,
+                subtitle: None,
+                cover_id: None,
+                browsable: false,
+                playable: true,
+            })
             .collect()),
         SEARCH => Ok(track_items(SEARCH, &recall(SEARCH).unwrap_or_default())),
         node => {

@@ -27,6 +27,9 @@ class Prefs extends ChangeNotifier {
     'home.hint.swipe',
     'library.filter',
     'playback.crossfade',
+    // Frage nach dem Backup beim ersten Start (Roadmap Punkt 7): muss beim
+    // ersten Bild bekannt sein, sonst blitzt die Frage kurz auf.
+    'onboarding.backup',
     for (final f in [
       'playlists',
       'albums',
@@ -39,9 +42,21 @@ class Prefs extends ChangeNotifier {
 
   /// Lädt die vorab benötigten Werte. Einmal beim App-Start aufrufen.
   Future<void> init() async {
-    for (final key in preload) {
+    // Alle gleichzeitig: Die Werte hängen nicht voneinander ab, und
+    // nacheinander würde sich beim Start jede Wartezeit aufaddieren.
+    // [load] wirft nie, ein Fehler kann die anderen also nicht abbrechen.
+    await Future.wait(preload.map(load));
+  }
+
+  /// Verwirft die Kopie und lädt neu – nach dem Wiederherstellen eines
+  /// Backups liegen in der Datenbank andere Werte als in der Kopie.
+  Future<void> reload() async {
+    final known = {...preload, ..._cache.keys};
+    _cache.clear();
+    for (final key in known) {
       await load(key);
     }
+    notifyListeners();
   }
 
   /// Holt einen Wert aus der Datenbank in die Kopie.

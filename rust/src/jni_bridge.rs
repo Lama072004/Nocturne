@@ -26,7 +26,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{LazyLock, Mutex};
 
 use jni::objects::{JByteArray, JByteBuffer, JClass, JString};
-use jni::sys::{jboolean, jfloat, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
+use jni::sys::{jboolean, jbyteArray, jfloat, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 
 use crate::api::models::ReplayGainInfo;
@@ -199,18 +199,28 @@ pub extern "system" fn Java_io_github_lama072004_nocturne_NativeCore_nativeSetNe
 /// Ein Titel wurde gehört: in den Verlauf schreiben und dem Server melden.
 /// Der Dienst zählt die Hörzeit selbst, weil die Flutter-Oberfläche
 /// beendet sein kann, während die Musik weiterläuft.
+///
+/// `duration_ms`: Länge laut Player (0 = unbekannt) – Ersatz, wenn der
+/// Server keine Länge liefert. `ended_at_ms`: Wanduhr am Titelende, damit
+/// der Verlauf nicht den (späteren) Zeitpunkt der Verarbeitung bekommt.
+/// Die Millisekunden gehen ungekürzt nach Rust; gekürzt wird erst nach der
+/// Halbe-Länge-Prüfung (siehe `db::counts_as_scrobble_ms`).
+///
+/// VERTRAG: Signatur muss zu `NativeCore.nativeReportPlay` passen
+/// (String, long, long, long).
 #[no_mangle]
 pub extern "system" fn Java_io_github_lama072004_nocturne_NativeCore_nativeReportPlay(
     mut env: JNIEnv,
     _class: JClass,
     entry_id: JString,
     listened_ms: jlong,
+    duration_ms: jlong,
+    ended_at_ms: jlong,
 ) {
     guard((), || {
         let id = string(&mut env, &entry_id);
         if let Some(track) = crate::api::queue::track_for_entry(&id) {
-            let secs = (listened_ms.max(0) / 1000) as u32;
-            let _ = crate::api::stats::report_play(track, secs);
+            let _ = crate::api::stats::report_play(track, listened_ms, duration_ms, ended_at_ms);
         }
     })
 }
@@ -243,6 +253,173 @@ pub extern "system" fn Java_io_github_lama072004_nocturne_NativeCore_nativeTrans
         let id = string(&mut env, &entry_id);
         let json = crate::api::queue::service_transition(&id, wrapped != 0);
         java_string(&mut env, json)
+    })
+}
+
+/// Autoplay: Eintrag `entry_id` hat zu spielen begonnen. Ist er der letzte
+/// der Warteschlange (und Autoplay an, „Wiederholen“ aus), stellt Rust neue
+/// Titel zusammen und liefert sie als JSON (`{"index":0,"positionMs":0,
+/// "items":[…]}`) zum Anhängen; sonst null.
+///
+/// BLOCKIERT (Netzanfrage nach ähnlichen Titeln): Nur vom Netz-Thread des
+/// Dienstes aufrufen, nie vom Haupt-Thread.
+///
+/// VERTRAG: passt zu `NativeCore.nativeAutoplay(String): String?`.
+#[no_mangle]
+pub extern "system" fn Java_io_github_lama072004_nocturne_NativeCore_nativeAutoplay(
+    mut env: JNIEnv,
+    _class: JClass,
+    entry_id: JString,
+) -> jstring {
+    guard(std::ptr::null_mut(), || {
+        let id = string(&mut env, &entry_id);
+        let json = crate::api::radio::autoplay_for_entry(&id);
+        java_string(&mut env, json)
+    })
+}
+
+/// „Auf anderem Gerät weiterhören“: Stand am Server speichern (bei Pause,
+/// Titelwechsel, Verlassen). Leere `entry_id` = unbekannt. BLOCKIERT
+/// (Netz) – nur vom Netz-Thread des Dienstes.
+///
+/// VERTRAG: passt zu `NativeCore.nativeSyncSave(String, long)`.
+#[no_mangle]
+pub extern "system" fn Java_io_github_lama072004_nocturne_NativeCore_nativeSyncSave(
+    mut env: JNIEnv,
+    _class: JClass,
+    entry_id: JString,
+    position_ms: jlong,
+) {
+    guard((), || {
+        let id = string(&mut env, &entry_id);
+        let id = (!id.is_empty()).then_some(id);
+        crate::api::play_sync::save_from_service(id.as_deref(), position_ms);
+    })
+}
+
+/// Gerätename (Hersteller + Modell) für den Client-Namen beim Speichern.
+///
+/// VERTRAG: passt zu `NativeCore.nativeSetDeviceName(String)`.
+#[no_mangle]
+pub extern "system" fn Java_io_github_lama072004_nocturne_NativeCore_nativeSetDeviceName(
+    mut env: JNIEnv,
+    _class: JClass,
+    name: JString,
+) {
+    guard((), || {
+        let name = string(&mut env, &name);
+        crate::api::play_sync::play_sync_set_device(name);
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Radiosender (Live-Streams)
+// ---------------------------------------------------------------------------
+
+/// Abspiel-Adresse eines Senders als JSON `{"url":"…","hls":false}`; null,
+/// wenn der Sender unbekannt ist oder seine Wiedergabeliste nicht lesbar ist.
+/// Wiedergabelisten (`.m3u`/`.pls`) werden dabei aufgelöst.
+///
+/// BLOCKIERT (Netz) – nur vom Netz-Thread des Dienstes.
+///
+/// VERTRAG: passt zu `NativeCore.nativeStationStream(String): String?`.
+#[no_mangle]
+pub extern "system" fn Java_io_github_lama072004_nocturne_NativeCore_nativeStationStream(
+    mut env: JNIEnv,
+    _class: JClass,
+    station_id: JString,
+) -> jstring {
+    guard(std::ptr::null_mut(), || {
+        let id = string(&mut env, &station_id);
+        let json = crate::api::stations::station_stream_json(&id);
+        java_string(&mut env, json)
+    })
+}
+
+/// Ein Abschnitt gehörtes Radio (nur Zeit mit wirklich laufendem Ton).
+/// Schnell (ein Datenbank-Eintrag), darf auf dem Haupt-Thread laufen.
+///
+/// VERTRAG: passt zu `NativeCore.nativeRadioListen(String, String, long, long)`.
+#[no_mangle]
+pub extern "system" fn Java_io_github_lama072004_nocturne_NativeCore_nativeRadioListen(
+    mut env: JNIEnv,
+    _class: JClass,
+    station_id: JString,
+    station_name: JString,
+    secs: jlong,
+    ended_at_ms: jlong,
+) {
+    guard((), || {
+        let id = string(&mut env, &station_id);
+        let name = string(&mut env, &station_name);
+        crate::api::stations::record_listen(&id, &name, secs, ended_at_ms);
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Backup (Roadmap Punkt 7)
+// ---------------------------------------------------------------------------
+//
+// WARUM über JNI und nicht über Flutter? Das automatische Backup läuft als
+// JobScheduler-Auftrag, auch wenn die App geschlossen ist. Dann gibt es keine
+// Flutter-Oberfläche, wohl aber diese Bibliothek (wie beim Wiedergabe-Dienst).
+// Den Ordner (Storage Access Framework) kennt nur Android, den Inhalt nur der
+// Kern – deshalb reichen wir nur Bytes hin und her.
+
+/// Erzeugt die Backup-Datei. Leeres Feld = seit dem letzten erfolgreichen
+/// Backup nichts geändert (nur ohne `force`); null = Fehler.
+/// Kann bei langem Hörverlauf etwas dauern – nicht auf dem Haupt-Thread.
+///
+/// VERTRAG: passt zu `NativeCore.nativeBackupExport(Boolean): ByteArray?`.
+#[no_mangle]
+pub extern "system" fn Java_io_github_lama072004_nocturne_NativeCore_nativeBackupExport(
+    env: JNIEnv,
+    _class: JClass,
+    force: jboolean,
+) -> jbyteArray {
+    guard(std::ptr::null_mut(), || {
+        let bytes = match crate::core::backup::export_current(force != JNI_FALSE) {
+            Ok(crate::core::backup::Export::Data(b)) => b,
+            Ok(crate::core::backup::Export::Unchanged) => Vec::new(),
+            Err(_) => return std::ptr::null_mut(),
+        };
+        env.byte_array_from_slice(&bytes).map(|a| a.into_raw()).unwrap_or(std::ptr::null_mut())
+    })
+}
+
+/// Android meldet: Die zuletzt erzeugte Datei liegt vollständig im Ordner.
+/// Erst dann gilt ihr Inhalt als gesichert („nur bei Änderungen“).
+///
+/// VERTRAG: passt zu `NativeCore.nativeBackupCommit()`.
+#[no_mangle]
+pub extern "system" fn Java_io_github_lama072004_nocturne_NativeCore_nativeBackupCommit(
+    _env: JNIEnv,
+    _class: JClass,
+) {
+    guard((), || {
+        let _ = crate::core::backup::mark_saved();
+    })
+}
+
+/// Spielt ein Backup ein. null = geklappt, sonst ein Fehlercode
+/// (`not_backup`, `too_new`, `corrupt:…`, `failed:…`). Bei einem Fehler ist
+/// nichts verändert.
+///
+/// VERTRAG: passt zu `NativeCore.nativeBackupRestore(ByteArray): String?`.
+#[no_mangle]
+pub extern "system" fn Java_io_github_lama072004_nocturne_NativeCore_nativeBackupRestore(
+    mut env: JNIEnv,
+    _class: JClass,
+    data: JByteArray,
+) -> jstring {
+    // Ersatzwert bei einem Panic darf NICHT null sein (null heißt „geklappt“).
+    let panicked = java_string(&mut env, Some("failed:panic".to_owned()));
+    guard(panicked, || {
+        let result = match env.convert_byte_array(&data) {
+            Ok(bytes) => crate::core::backup::restore_bytes(&bytes).err().map(|e| e.code()),
+            Err(_) => Some("failed:read".to_owned()),
+        };
+        java_string(&mut env, result)
     })
 }
 

@@ -46,6 +46,7 @@ object MediaItems {
      * Erwartete Felder (Dart-Map und Rust-JSON identisch):
      * entryId, songId, title, artist, album, coverId,
      * trackGain, albumGain, trackPeak, albumPeak.
+     * Radiosender (Live): entryId "station:<id>", stationId, title (= Name).
      *
      * @return `null` ohne entryId (der Eintrag wäre nicht wiederzufinden).
      */
@@ -53,6 +54,12 @@ object MediaItems {
         // Die Media-ID ist eine "Queue-Eintrags-ID" aus Rust, nicht die
         // Song-ID: Derselbe Song kann mehrfach in der Warteschlange stehen.
         val entryId = (m["entryId"] as? String)?.takeIf { it.isNotEmpty() } ?: return null
+        // Radiosender sehen ganz anders aus (kein Titel, kein Gain, kein
+        // Cover) und werden deshalb eigens gebaut, siehe LiveRadio.
+        val stationId = (m["stationId"] as? String)?.takeIf { it.isNotEmpty() }
+        if (stationId != null) {
+            return LiveRadio.item(stationId, (m["title"] as? String).orEmpty())
+        }
         val meta = MediaMetadata.Builder()
             .setTitle(m["title"] as? String)
             .setArtist(m["artist"] as? String)
@@ -180,12 +187,14 @@ object MediaItems {
      */
     fun toBrowseItem(context: Context, e: BrowseEntry): MediaItem {
         val type = when {
+            e.id.startsWith(LiveRadio.PREFIX) -> MediaMetadata.MEDIA_TYPE_RADIO_STATION
             !e.browsable -> MediaMetadata.MEDIA_TYPE_MUSIC
             e.id.startsWith("album:") -> MediaMetadata.MEDIA_TYPE_ALBUM
             e.id.startsWith("playlist:") || e.id.startsWith("smart:") ->
                 MediaMetadata.MEDIA_TYPE_PLAYLIST
             e.id == "albums" -> MediaMetadata.MEDIA_TYPE_FOLDER_ALBUMS
             e.id == "playlists" -> MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS
+            e.id == "stations" -> MediaMetadata.MEDIA_TYPE_FOLDER_RADIO_STATIONS
             else -> MediaMetadata.MEDIA_TYPE_FOLDER_MIXED
         }
         val meta = MediaMetadata.Builder()

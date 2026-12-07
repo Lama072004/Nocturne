@@ -18,7 +18,18 @@ Ein Musik-Client für den eigenen Server, der aussieht und sich bedient wie Spot
 **Wiedergabe**
 - Lückenlos, Überblenden (Crossfade), Shuffle, Wiederholen, Sleep-Timer, mitlaufende Songtexte
 - Weiterspielen nach dem Neustart
+- Titel-Radio und Autoplay (standardmäßig aus), Shuffle ohne gehäufte Wiederholungen
+- Radiosender aus Navidrome abspielen und verwalten, mit Hörzeit je Sender
+- „Auf anderem Gerät weiterhören“ (Subsonic/Navidrome), nur nach Rückfrage
 - Kein Tempo- oder Tonhöhen-Regler (bewusst)
+
+**Bibliothek**
+- Playlists bearbeiten, Playlist-Ordner, Anpinnen, Mehrfachauswahl
+- 1–5 Sterne und Favoriten, auch offline vorgemerkt
+- Jahresrückblick „Dein Jahr in Klang“, „Lange nicht gehört“, Wachstum der Bibliothek
+
+**Sichern**
+- Automatisches Backup in einen Ordner deiner Wahl und Wiederherstellen, ohne Anmeldedaten
 
 **Klang**
 - Parametrischer Equalizer, einfacher 10-Band-Modus, AutoEQ-Import
@@ -29,6 +40,7 @@ Ein Musik-Client für den eigenen Server, der aussieht und sich bedient wie Spot
 - Downloads im Hintergrund, WLAN-only, Speicherlimit, SD-Karte
 - Automatischer Offline-Modus, Qualität getrennt für WLAN, mobile Daten und Downloads (Opus, AAC, MP3, Original)
 - Auto-Sync für Favoriten, Playlists und Smart-Playlists
+- Songtexte werden mit dem Download gespeichert
 
 **Smart-Playlists**
 - Regeln mit UND/ODER, Vorlagen, wahlweise auf den Server gespiegelt
@@ -39,7 +51,9 @@ Ein Musik-Client für den eigenen Server, der aussieht und sich bedient wie Spot
 - Inhaltsbaum für Android Auto und Sprachsuche
 - Scrobbling nur an den eigenen Server
 
-**Bewusst nicht dabei:** Chromecast und eine eigene Wear-OS-App.
+**Bewusst nicht dabei:** Chromecast, eine eigene Wear-OS-App, Jam, Link teilen, Mixe und Wecker.
+
+Mehrere neuere Funktionen sind erst teilweise erprobt (z. B. Radiosender, andere Server als Navidrome); Einzelheiten in [docs/STATUS.md](docs/STATUS.md).
 
 ## Technik
 
@@ -114,7 +128,18 @@ A music client for your own server that looks and feels like Spotify. Your music
 **Playback**
 - Gapless, crossfade, shuffle, repeat, sleep timer, synced lyrics
 - Resume after restart
+- Track radio and autoplay (off by default), shuffle that avoids clustered repeats
+- Play and manage Navidrome internet radio stations, with listening time per station
+- "Continue on another device" (Subsonic/Navidrome), only after asking
 - No tempo or pitch control (on purpose)
+
+**Library**
+- Playlist editing, playlist folders, pinning, multi-select
+- 1–5 star ratings and favorites, queued while offline
+- Year in review ("Your Year in Sound"), "Not heard in a while", library growth chart
+
+**Backup**
+- Automatic backup to a folder of your choice and restore, without credentials
 
 **Sound**
 - Parametric equalizer, simple 10-band mode, AutoEQ import
@@ -125,6 +150,7 @@ A music client for your own server that looks and feels like Spotify. Your music
 - Background downloads, Wi-Fi only, storage limit, SD card
 - Automatic offline mode; quality set separately for Wi-Fi, mobile data and downloads (Opus, AAC, MP3, original)
 - Auto-sync for favorites, playlists and smart playlists
+- Lyrics are saved along with downloads
 
 **Smart playlists**
 - AND/OR rules, templates, optionally mirrored to the server
@@ -135,7 +161,9 @@ A music client for your own server that looks and feels like Spotify. Your music
 - Content tree for Android Auto and voice search
 - Scrobbling to your own server only
 
-**Not included on purpose:** Chromecast and a dedicated Wear OS app.
+**Not included on purpose:** Chromecast, a dedicated Wear OS app, jam sessions, link sharing, mixes and an alarm clock.
+
+Several newer features have only been partly tried out (for example radio stations and servers other than Navidrome); see [docs/STATUS.md](docs/STATUS.md).
 
 ### Tech
 

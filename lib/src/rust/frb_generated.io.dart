@@ -6,15 +6,21 @@
 import 'api/app.dart';
 import 'api/downloads.dart';
 import 'api/dsp.dart';
+import 'api/edits.dart';
 import 'api/library.dart';
 import 'api/local.dart';
 import 'api/models.dart';
+import 'api/organize.dart';
+import 'api/play_sync.dart';
 import 'api/prefs.dart';
 import 'api/queue.dart';
+import 'api/radio.dart';
 import 'api/session.dart';
 import 'api/settings.dart';
 import 'api/smart.dart';
+import 'api/stations.dart';
 import 'api/stats.dart';
+import 'api/wrapped.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi' as ffi;
@@ -60,6 +66,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   AutoEqEntry dco_decode_auto_eq_entry(dynamic raw);
 
   @protected
+  AutoplayStrategy dco_decode_autoplay_strategy(dynamic raw);
+
+  @protected
   bool dco_decode_bool(dynamic raw);
 
   @protected
@@ -67,6 +76,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   AutoEqEntry dco_decode_box_autoadd_auto_eq_entry(dynamic raw);
+
+  @protected
+  DayStat dco_decode_box_autoadd_day_stat(dynamic raw);
 
   @protected
   DspConfig dco_decode_box_autoadd_dsp_config(dynamic raw);
@@ -81,22 +93,46 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PlatformInt64 dco_decode_box_autoadd_i_64(dynamic raw);
 
   @protected
+  ListenerProfile dco_decode_box_autoadd_listener_profile(dynamic raw);
+
+  @protected
+  ListeningAge dco_decode_box_autoadd_listening_age(dynamic raw);
+
+  @protected
   Lyrics dco_decode_box_autoadd_lyrics(dynamic raw);
+
+  @protected
+  MonthStat dco_decode_box_autoadd_month_stat(dynamic raw);
 
   @protected
   OutputDevice dco_decode_box_autoadd_output_device(dynamic raw);
 
   @protected
+  PlaySyncAdoption dco_decode_box_autoadd_play_sync_adoption(dynamic raw);
+
+  @protected
   QueueItem dco_decode_box_autoadd_queue_item(dynamic raw);
 
   @protected
+  RadioSummary dco_decode_box_autoadd_radio_summary(dynamic raw);
+
+  @protected
+  RemoteQueueOffer dco_decode_box_autoadd_remote_queue_offer(dynamic raw);
+
+  @protected
   ReplayGainInfo dco_decode_box_autoadd_replay_gain_info(dynamic raw);
+
+  @protected
+  ServerKind dco_decode_box_autoadd_server_kind(dynamic raw);
 
   @protected
   SessionInfo dco_decode_box_autoadd_session_info(dynamic raw);
 
   @protected
   SmartPlaylist dco_decode_box_autoadd_smart_playlist(dynamic raw);
+
+  @protected
+  Streak dco_decode_box_autoadd_streak(dynamic raw);
 
   @protected
   Track dco_decode_box_autoadd_track(dynamic raw);
@@ -115,6 +151,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   DayCount dco_decode_day_count(dynamic raw);
+
+  @protected
+  DayStat dco_decode_day_stat(dynamic raw);
 
   @protected
   DeviceProfile dco_decode_device_profile(dynamic raw);
@@ -138,13 +177,31 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   double dco_decode_f_32(dynamic raw);
 
   @protected
+  double dco_decode_f_64(dynamic raw);
+
+  @protected
   GenreCount dco_decode_genre_count(dynamic raw);
+
+  @protected
+  GrowthKind dco_decode_growth_kind(dynamic raw);
+
+  @protected
+  GrowthPoint dco_decode_growth_point(dynamic raw);
+
+  @protected
+  GrowthRange dco_decode_growth_range(dynamic raw);
+
+  @protected
+  GrowthSeries dco_decode_growth_series(dynamic raw);
 
   @protected
   int dco_decode_i_32(dynamic raw);
 
   @protected
   PlatformInt64 dco_decode_i_64(dynamic raw);
+
+  @protected
+  LibraryPin dco_decode_library_pin(dynamic raw);
 
   @protected
   LibrarySyncInfo dco_decode_library_sync_info(dynamic raw);
@@ -177,10 +234,25 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<GenreCount> dco_decode_list_genre_count(dynamic raw);
 
   @protected
+  List<GrowthPoint> dco_decode_list_growth_point(dynamic raw);
+
+  @protected
+  List<LibraryPin> dco_decode_list_library_pin(dynamic raw);
+
+  @protected
   List<LyricLine> dco_decode_list_lyric_line(dynamic raw);
 
   @protected
+  List<MonthArtists> dco_decode_list_month_artists(dynamic raw);
+
+  @protected
+  List<MonthStat> dco_decode_list_month_stat(dynamic raw);
+
+  @protected
   List<NativeItem> dco_decode_list_native_item(dynamic raw);
+
+  @protected
+  List<PendingEdit> dco_decode_list_pending_edit(dynamic raw);
 
   @protected
   List<PinnedPlaylist> dco_decode_list_pinned_playlist(dynamic raw);
@@ -192,7 +264,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<Playlist> dco_decode_list_playlist(dynamic raw);
 
   @protected
+  List<PlaylistFolder> dco_decode_list_playlist_folder(dynamic raw);
+
+  @protected
   Float32List dco_decode_list_prim_f_32_strict(dynamic raw);
+
+  @protected
+  Int32List dco_decode_list_prim_i_32_strict(dynamic raw);
+
+  @protected
+  List<int> dco_decode_list_prim_u_32_loose(dynamic raw);
 
   @protected
   Uint32List dco_decode_list_prim_u_32_strict(dynamic raw);
@@ -207,6 +288,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<QueueItem> dco_decode_list_queue_item(dynamic raw);
 
   @protected
+  List<RadioSource> dco_decode_list_radio_source(dynamic raw);
+
+  @protected
   List<Rule> dco_decode_list_rule(dynamic raw);
 
   @protected
@@ -219,7 +303,31 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<StatEntry> dco_decode_list_stat_entry(dynamic raw);
 
   @protected
+  List<Station> dco_decode_list_station(dynamic raw);
+
+  @protected
+  List<StationListenTime> dco_decode_list_station_listen_time(dynamic raw);
+
+  @protected
   List<Track> dco_decode_list_track(dynamic raw);
+
+  @protected
+  List<TzOffset> dco_decode_list_tz_offset(dynamic raw);
+
+  @protected
+  List<WrappedEntry> dco_decode_list_wrapped_entry(dynamic raw);
+
+  @protected
+  List<WrappedTrack> dco_decode_list_wrapped_track(dynamic raw);
+
+  @protected
+  ListenerKind dco_decode_listener_kind(dynamic raw);
+
+  @protected
+  ListenerProfile dco_decode_listener_profile(dynamic raw);
+
+  @protected
+  ListeningAge dco_decode_listening_age(dynamic raw);
 
   @protected
   ListeningStats dco_decode_listening_stats(dynamic raw);
@@ -231,6 +339,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Lyrics dco_decode_lyrics(dynamic raw);
 
   @protected
+  MonthArtists dco_decode_month_artists(dynamic raw);
+
+  @protected
+  MonthStat dco_decode_month_stat(dynamic raw);
+
+  @protected
   NativeItem dco_decode_native_item(dynamic raw);
 
   @protected
@@ -240,25 +354,55 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   String? dco_decode_opt_String(dynamic raw);
 
   @protected
+  DayStat? dco_decode_opt_box_autoadd_day_stat(dynamic raw);
+
+  @protected
   double? dco_decode_opt_box_autoadd_f_32(dynamic raw);
 
   @protected
   PlatformInt64? dco_decode_opt_box_autoadd_i_64(dynamic raw);
 
   @protected
+  ListenerProfile? dco_decode_opt_box_autoadd_listener_profile(dynamic raw);
+
+  @protected
+  ListeningAge? dco_decode_opt_box_autoadd_listening_age(dynamic raw);
+
+  @protected
   Lyrics? dco_decode_opt_box_autoadd_lyrics(dynamic raw);
+
+  @protected
+  MonthStat? dco_decode_opt_box_autoadd_month_stat(dynamic raw);
 
   @protected
   OutputDevice? dco_decode_opt_box_autoadd_output_device(dynamic raw);
 
   @protected
+  PlaySyncAdoption? dco_decode_opt_box_autoadd_play_sync_adoption(dynamic raw);
+
+  @protected
   QueueItem? dco_decode_opt_box_autoadd_queue_item(dynamic raw);
+
+  @protected
+  RadioSummary? dco_decode_opt_box_autoadd_radio_summary(dynamic raw);
+
+  @protected
+  RemoteQueueOffer? dco_decode_opt_box_autoadd_remote_queue_offer(dynamic raw);
 
   @protected
   ReplayGainInfo? dco_decode_opt_box_autoadd_replay_gain_info(dynamic raw);
 
   @protected
+  ServerKind? dco_decode_opt_box_autoadd_server_kind(dynamic raw);
+
+  @protected
   SessionInfo? dco_decode_opt_box_autoadd_session_info(dynamic raw);
+
+  @protected
+  Streak? dco_decode_opt_box_autoadd_streak(dynamic raw);
+
+  @protected
+  Track? dco_decode_opt_box_autoadd_track(dynamic raw);
 
   @protected
   int? dco_decode_opt_box_autoadd_u_32(dynamic raw);
@@ -267,10 +411,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   OutputDevice dco_decode_output_device(dynamic raw);
 
   @protected
+  PendingAction dco_decode_pending_action(dynamic raw);
+
+  @protected
+  PendingEdit dco_decode_pending_edit(dynamic raw);
+
+  @protected
+  PinKind dco_decode_pin_kind(dynamic raw);
+
+  @protected
   PinnedPlaylist dco_decode_pinned_playlist(dynamic raw);
 
   @protected
   PlayRecord dco_decode_play_record(dynamic raw);
+
+  @protected
+  PlaySyncAdoption dco_decode_play_sync_adoption(dynamic raw);
 
   @protected
   PlayerSwipeAction dco_decode_player_swipe_action(dynamic raw);
@@ -285,10 +441,28 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PlaylistDetail dco_decode_playlist_detail(dynamic raw);
 
   @protected
+  PlaylistFolder dco_decode_playlist_folder(dynamic raw);
+
+  @protected
   QueueItem dco_decode_queue_item(dynamic raw);
 
   @protected
   QueueSnapshot dco_decode_queue_snapshot(dynamic raw);
+
+  @protected
+  RadioResult dco_decode_radio_result(dynamic raw);
+
+  @protected
+  RadioSeedKind dco_decode_radio_seed_kind(dynamic raw);
+
+  @protected
+  RadioSource dco_decode_radio_source(dynamic raw);
+
+  @protected
+  RadioSummary dco_decode_radio_summary(dynamic raw);
+
+  @protected
+  RemoteQueueOffer dco_decode_remote_queue_offer(dynamic raw);
 
   @protected
   RepeatMode dco_decode_repeat_mode(dynamic raw);
@@ -321,6 +495,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SearchResult dco_decode_search_result(dynamic raw);
 
   @protected
+  ServerCapabilities dco_decode_server_capabilities(dynamic raw);
+
+  @protected
   ServerInfo dco_decode_server_info(dynamic raw);
 
   @protected
@@ -345,6 +522,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   StatEntry dco_decode_stat_entry(dynamic raw);
 
   @protected
+  Station dco_decode_station(dynamic raw);
+
+  @protected
+  StationCheck dco_decode_station_check(dynamic raw);
+
+  @protected
+  StationList dco_decode_station_list(dynamic raw);
+
+  @protected
+  StationListenTime dco_decode_station_listen_time(dynamic raw);
+
+  @protected
+  StationWrite dco_decode_station_write(dynamic raw);
+
+  @protected
+  Streak dco_decode_streak(dynamic raw);
+
+  @protected
   StreamQuality dco_decode_stream_quality(dynamic raw);
 
   @protected
@@ -357,10 +552,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SwipeSet dco_decode_swipe_set(dynamic raw);
 
   @protected
+  SyncOutcome dco_decode_sync_outcome(dynamic raw);
+
+  @protected
   ThemeChoice dco_decode_theme_choice(dynamic raw);
 
   @protected
   Track dco_decode_track(dynamic raw);
+
+  @protected
+  TzOffset dco_decode_tz_offset(dynamic raw);
 
   @protected
   int dco_decode_u_32(dynamic raw);
@@ -373,6 +574,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void dco_decode_unit(dynamic raw);
+
+  @protected
+  WrappedEntry dco_decode_wrapped_entry(dynamic raw);
+
+  @protected
+  WrappedTrack dco_decode_wrapped_track(dynamic raw);
+
+  @protected
+  YearInSound dco_decode_year_in_sound(dynamic raw);
 
   @protected
   AnyhowException sse_decode_AnyhowException(SseDeserializer deserializer);
@@ -405,6 +615,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   AutoEqEntry sse_decode_auto_eq_entry(SseDeserializer deserializer);
 
   @protected
+  AutoplayStrategy sse_decode_autoplay_strategy(SseDeserializer deserializer);
+
+  @protected
   bool sse_decode_bool(SseDeserializer deserializer);
 
   @protected
@@ -414,6 +627,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   AutoEqEntry sse_decode_box_autoadd_auto_eq_entry(
     SseDeserializer deserializer,
   );
+
+  @protected
+  DayStat sse_decode_box_autoadd_day_stat(SseDeserializer deserializer);
 
   @protected
   DspConfig sse_decode_box_autoadd_dsp_config(SseDeserializer deserializer);
@@ -428,7 +644,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PlatformInt64 sse_decode_box_autoadd_i_64(SseDeserializer deserializer);
 
   @protected
+  ListenerProfile sse_decode_box_autoadd_listener_profile(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ListeningAge sse_decode_box_autoadd_listening_age(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   Lyrics sse_decode_box_autoadd_lyrics(SseDeserializer deserializer);
+
+  @protected
+  MonthStat sse_decode_box_autoadd_month_stat(SseDeserializer deserializer);
 
   @protected
   OutputDevice sse_decode_box_autoadd_output_device(
@@ -436,12 +665,30 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  PlaySyncAdoption sse_decode_box_autoadd_play_sync_adoption(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   QueueItem sse_decode_box_autoadd_queue_item(SseDeserializer deserializer);
+
+  @protected
+  RadioSummary sse_decode_box_autoadd_radio_summary(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  RemoteQueueOffer sse_decode_box_autoadd_remote_queue_offer(
+    SseDeserializer deserializer,
+  );
 
   @protected
   ReplayGainInfo sse_decode_box_autoadd_replay_gain_info(
     SseDeserializer deserializer,
   );
+
+  @protected
+  ServerKind sse_decode_box_autoadd_server_kind(SseDeserializer deserializer);
 
   @protected
   SessionInfo sse_decode_box_autoadd_session_info(SseDeserializer deserializer);
@@ -450,6 +697,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SmartPlaylist sse_decode_box_autoadd_smart_playlist(
     SseDeserializer deserializer,
   );
+
+  @protected
+  Streak sse_decode_box_autoadd_streak(SseDeserializer deserializer);
 
   @protected
   Track sse_decode_box_autoadd_track(SseDeserializer deserializer);
@@ -468,6 +718,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   DayCount sse_decode_day_count(SseDeserializer deserializer);
+
+  @protected
+  DayStat sse_decode_day_stat(SseDeserializer deserializer);
 
   @protected
   DeviceProfile sse_decode_device_profile(SseDeserializer deserializer);
@@ -491,13 +744,31 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   double sse_decode_f_32(SseDeserializer deserializer);
 
   @protected
+  double sse_decode_f_64(SseDeserializer deserializer);
+
+  @protected
   GenreCount sse_decode_genre_count(SseDeserializer deserializer);
+
+  @protected
+  GrowthKind sse_decode_growth_kind(SseDeserializer deserializer);
+
+  @protected
+  GrowthPoint sse_decode_growth_point(SseDeserializer deserializer);
+
+  @protected
+  GrowthRange sse_decode_growth_range(SseDeserializer deserializer);
+
+  @protected
+  GrowthSeries sse_decode_growth_series(SseDeserializer deserializer);
 
   @protected
   int sse_decode_i_32(SseDeserializer deserializer);
 
   @protected
   PlatformInt64 sse_decode_i_64(SseDeserializer deserializer);
+
+  @protected
+  LibraryPin sse_decode_library_pin(SseDeserializer deserializer);
 
   @protected
   LibrarySyncInfo sse_decode_library_sync_info(SseDeserializer deserializer);
@@ -532,10 +803,27 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<GenreCount> sse_decode_list_genre_count(SseDeserializer deserializer);
 
   @protected
+  List<GrowthPoint> sse_decode_list_growth_point(SseDeserializer deserializer);
+
+  @protected
+  List<LibraryPin> sse_decode_list_library_pin(SseDeserializer deserializer);
+
+  @protected
   List<LyricLine> sse_decode_list_lyric_line(SseDeserializer deserializer);
 
   @protected
+  List<MonthArtists> sse_decode_list_month_artists(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<MonthStat> sse_decode_list_month_stat(SseDeserializer deserializer);
+
+  @protected
   List<NativeItem> sse_decode_list_native_item(SseDeserializer deserializer);
+
+  @protected
+  List<PendingEdit> sse_decode_list_pending_edit(SseDeserializer deserializer);
 
   @protected
   List<PinnedPlaylist> sse_decode_list_pinned_playlist(
@@ -549,7 +837,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<Playlist> sse_decode_list_playlist(SseDeserializer deserializer);
 
   @protected
+  List<PlaylistFolder> sse_decode_list_playlist_folder(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   Float32List sse_decode_list_prim_f_32_strict(SseDeserializer deserializer);
+
+  @protected
+  Int32List sse_decode_list_prim_i_32_strict(SseDeserializer deserializer);
+
+  @protected
+  List<int> sse_decode_list_prim_u_32_loose(SseDeserializer deserializer);
 
   @protected
   Uint32List sse_decode_list_prim_u_32_strict(SseDeserializer deserializer);
@@ -562,6 +861,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<QueueItem> sse_decode_list_queue_item(SseDeserializer deserializer);
+
+  @protected
+  List<RadioSource> sse_decode_list_radio_source(SseDeserializer deserializer);
 
   @protected
   List<Rule> sse_decode_list_rule(SseDeserializer deserializer);
@@ -578,7 +880,37 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<StatEntry> sse_decode_list_stat_entry(SseDeserializer deserializer);
 
   @protected
+  List<Station> sse_decode_list_station(SseDeserializer deserializer);
+
+  @protected
+  List<StationListenTime> sse_decode_list_station_listen_time(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<Track> sse_decode_list_track(SseDeserializer deserializer);
+
+  @protected
+  List<TzOffset> sse_decode_list_tz_offset(SseDeserializer deserializer);
+
+  @protected
+  List<WrappedEntry> sse_decode_list_wrapped_entry(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<WrappedTrack> sse_decode_list_wrapped_track(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ListenerKind sse_decode_listener_kind(SseDeserializer deserializer);
+
+  @protected
+  ListenerProfile sse_decode_listener_profile(SseDeserializer deserializer);
+
+  @protected
+  ListeningAge sse_decode_listening_age(SseDeserializer deserializer);
 
   @protected
   ListeningStats sse_decode_listening_stats(SseDeserializer deserializer);
@@ -590,6 +922,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Lyrics sse_decode_lyrics(SseDeserializer deserializer);
 
   @protected
+  MonthArtists sse_decode_month_artists(SseDeserializer deserializer);
+
+  @protected
+  MonthStat sse_decode_month_stat(SseDeserializer deserializer);
+
+  @protected
   NativeItem sse_decode_native_item(SseDeserializer deserializer);
 
   @protected
@@ -599,16 +937,39 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   String? sse_decode_opt_String(SseDeserializer deserializer);
 
   @protected
+  DayStat? sse_decode_opt_box_autoadd_day_stat(SseDeserializer deserializer);
+
+  @protected
   double? sse_decode_opt_box_autoadd_f_32(SseDeserializer deserializer);
 
   @protected
   PlatformInt64? sse_decode_opt_box_autoadd_i_64(SseDeserializer deserializer);
 
   @protected
+  ListenerProfile? sse_decode_opt_box_autoadd_listener_profile(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ListeningAge? sse_decode_opt_box_autoadd_listening_age(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   Lyrics? sse_decode_opt_box_autoadd_lyrics(SseDeserializer deserializer);
 
   @protected
+  MonthStat? sse_decode_opt_box_autoadd_month_stat(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   OutputDevice? sse_decode_opt_box_autoadd_output_device(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PlaySyncAdoption? sse_decode_opt_box_autoadd_play_sync_adoption(
     SseDeserializer deserializer,
   );
 
@@ -618,7 +979,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  RadioSummary? sse_decode_opt_box_autoadd_radio_summary(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  RemoteQueueOffer? sse_decode_opt_box_autoadd_remote_queue_offer(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   ReplayGainInfo? sse_decode_opt_box_autoadd_replay_gain_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ServerKind? sse_decode_opt_box_autoadd_server_kind(
     SseDeserializer deserializer,
   );
 
@@ -628,16 +1004,34 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  Streak? sse_decode_opt_box_autoadd_streak(SseDeserializer deserializer);
+
+  @protected
+  Track? sse_decode_opt_box_autoadd_track(SseDeserializer deserializer);
+
+  @protected
   int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer);
 
   @protected
   OutputDevice sse_decode_output_device(SseDeserializer deserializer);
 
   @protected
+  PendingAction sse_decode_pending_action(SseDeserializer deserializer);
+
+  @protected
+  PendingEdit sse_decode_pending_edit(SseDeserializer deserializer);
+
+  @protected
+  PinKind sse_decode_pin_kind(SseDeserializer deserializer);
+
+  @protected
   PinnedPlaylist sse_decode_pinned_playlist(SseDeserializer deserializer);
 
   @protected
   PlayRecord sse_decode_play_record(SseDeserializer deserializer);
+
+  @protected
+  PlaySyncAdoption sse_decode_play_sync_adoption(SseDeserializer deserializer);
 
   @protected
   PlayerSwipeAction sse_decode_player_swipe_action(
@@ -654,10 +1048,28 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PlaylistDetail sse_decode_playlist_detail(SseDeserializer deserializer);
 
   @protected
+  PlaylistFolder sse_decode_playlist_folder(SseDeserializer deserializer);
+
+  @protected
   QueueItem sse_decode_queue_item(SseDeserializer deserializer);
 
   @protected
   QueueSnapshot sse_decode_queue_snapshot(SseDeserializer deserializer);
+
+  @protected
+  RadioResult sse_decode_radio_result(SseDeserializer deserializer);
+
+  @protected
+  RadioSeedKind sse_decode_radio_seed_kind(SseDeserializer deserializer);
+
+  @protected
+  RadioSource sse_decode_radio_source(SseDeserializer deserializer);
+
+  @protected
+  RadioSummary sse_decode_radio_summary(SseDeserializer deserializer);
+
+  @protected
+  RemoteQueueOffer sse_decode_remote_queue_offer(SseDeserializer deserializer);
 
   @protected
   RepeatMode sse_decode_repeat_mode(SseDeserializer deserializer);
@@ -690,6 +1102,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SearchResult sse_decode_search_result(SseDeserializer deserializer);
 
   @protected
+  ServerCapabilities sse_decode_server_capabilities(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   ServerInfo sse_decode_server_info(SseDeserializer deserializer);
 
   @protected
@@ -714,6 +1131,26 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   StatEntry sse_decode_stat_entry(SseDeserializer deserializer);
 
   @protected
+  Station sse_decode_station(SseDeserializer deserializer);
+
+  @protected
+  StationCheck sse_decode_station_check(SseDeserializer deserializer);
+
+  @protected
+  StationList sse_decode_station_list(SseDeserializer deserializer);
+
+  @protected
+  StationListenTime sse_decode_station_listen_time(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  StationWrite sse_decode_station_write(SseDeserializer deserializer);
+
+  @protected
+  Streak sse_decode_streak(SseDeserializer deserializer);
+
+  @protected
   StreamQuality sse_decode_stream_quality(SseDeserializer deserializer);
 
   @protected
@@ -726,10 +1163,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SwipeSet sse_decode_swipe_set(SseDeserializer deserializer);
 
   @protected
+  SyncOutcome sse_decode_sync_outcome(SseDeserializer deserializer);
+
+  @protected
   ThemeChoice sse_decode_theme_choice(SseDeserializer deserializer);
 
   @protected
   Track sse_decode_track(SseDeserializer deserializer);
+
+  @protected
+  TzOffset sse_decode_tz_offset(SseDeserializer deserializer);
 
   @protected
   int sse_decode_u_32(SseDeserializer deserializer);
@@ -742,6 +1185,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_decode_unit(SseDeserializer deserializer);
+
+  @protected
+  WrappedEntry sse_decode_wrapped_entry(SseDeserializer deserializer);
+
+  @protected
+  WrappedTrack sse_decode_wrapped_track(SseDeserializer deserializer);
+
+  @protected
+  YearInSound sse_decode_year_in_sound(SseDeserializer deserializer);
 
   @protected
   void sse_encode_AnyhowException(
@@ -777,6 +1229,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_auto_eq_entry(AutoEqEntry self, SseSerializer serializer);
 
   @protected
+  void sse_encode_autoplay_strategy(
+    AutoplayStrategy self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_bool(bool self, SseSerializer serializer);
 
   @protected
@@ -790,6 +1248,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     AutoEqEntry self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_box_autoadd_day_stat(DayStat self, SseSerializer serializer);
 
   @protected
   void sse_encode_box_autoadd_dsp_config(
@@ -813,11 +1274,35 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_listener_profile(
+    ListenerProfile self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_listening_age(
+    ListeningAge self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_lyrics(Lyrics self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_month_stat(
+    MonthStat self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_box_autoadd_output_device(
     OutputDevice self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_play_sync_adoption(
+    PlaySyncAdoption self,
     SseSerializer serializer,
   );
 
@@ -828,8 +1313,26 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_radio_summary(
+    RadioSummary self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_remote_queue_offer(
+    RemoteQueueOffer self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_replay_gain_info(
     ReplayGainInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_server_kind(
+    ServerKind self,
     SseSerializer serializer,
   );
 
@@ -844,6 +1347,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     SmartPlaylist self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_box_autoadd_streak(Streak self, SseSerializer serializer);
 
   @protected
   void sse_encode_box_autoadd_track(Track self, SseSerializer serializer);
@@ -867,6 +1373,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_day_count(DayCount self, SseSerializer serializer);
 
   @protected
+  void sse_encode_day_stat(DayStat self, SseSerializer serializer);
+
+  @protected
   void sse_encode_device_profile(DeviceProfile self, SseSerializer serializer);
 
   @protected
@@ -888,13 +1397,31 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_f_32(double self, SseSerializer serializer);
 
   @protected
+  void sse_encode_f_64(double self, SseSerializer serializer);
+
+  @protected
   void sse_encode_genre_count(GenreCount self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_growth_kind(GrowthKind self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_growth_point(GrowthPoint self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_growth_range(GrowthRange self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_growth_series(GrowthSeries self, SseSerializer serializer);
 
   @protected
   void sse_encode_i_32(int self, SseSerializer serializer);
 
   @protected
   void sse_encode_i_64(PlatformInt64 self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_library_pin(LibraryPin self, SseSerializer serializer);
 
   @protected
   void sse_encode_library_sync_info(
@@ -942,14 +1469,44 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_growth_point(
+    List<GrowthPoint> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_library_pin(
+    List<LibraryPin> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_lyric_line(
     List<LyricLine> self,
     SseSerializer serializer,
   );
 
   @protected
+  void sse_encode_list_month_artists(
+    List<MonthArtists> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_month_stat(
+    List<MonthStat> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_native_item(
     List<NativeItem> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_pending_edit(
+    List<PendingEdit> self,
     SseSerializer serializer,
   );
 
@@ -969,8 +1526,26 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_list_playlist(List<Playlist> self, SseSerializer serializer);
 
   @protected
+  void sse_encode_list_playlist_folder(
+    List<PlaylistFolder> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_prim_f_32_strict(
     Float32List self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_prim_i_32_strict(
+    Int32List self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_prim_u_32_loose(
+    List<int> self,
     SseSerializer serializer,
   );
 
@@ -996,6 +1571,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_radio_source(
+    List<RadioSource> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_rule(List<Rule> self, SseSerializer serializer);
 
   @protected
@@ -1017,7 +1598,43 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_station(List<Station> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_station_listen_time(
+    List<StationListenTime> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_track(List<Track> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_tz_offset(List<TzOffset> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_wrapped_entry(
+    List<WrappedEntry> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_wrapped_track(
+    List<WrappedTrack> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_listener_kind(ListenerKind self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_listener_profile(
+    ListenerProfile self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_listening_age(ListeningAge self, SseSerializer serializer);
 
   @protected
   void sse_encode_listening_stats(
@@ -1032,6 +1649,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_lyrics(Lyrics self, SseSerializer serializer);
 
   @protected
+  void sse_encode_month_artists(MonthArtists self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_month_stat(MonthStat self, SseSerializer serializer);
+
+  @protected
   void sse_encode_native_item(NativeItem self, SseSerializer serializer);
 
   @protected
@@ -1039,6 +1662,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_opt_String(String? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_box_autoadd_day_stat(
+    DayStat? self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_opt_box_autoadd_f_32(double? self, SseSerializer serializer);
@@ -1050,8 +1679,26 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_listener_profile(
+    ListenerProfile? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_listening_age(
+    ListeningAge? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_lyrics(
     Lyrics? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_month_stat(
+    MonthStat? self,
     SseSerializer serializer,
   );
 
@@ -1062,8 +1709,26 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_play_sync_adoption(
+    PlaySyncAdoption? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_queue_item(
     QueueItem? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_radio_summary(
+    RadioSummary? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_remote_queue_offer(
+    RemoteQueueOffer? self,
     SseSerializer serializer,
   );
 
@@ -1074,16 +1739,40 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_server_kind(
+    ServerKind? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_session_info(
     SessionInfo? self,
     SseSerializer serializer,
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_streak(
+    Streak? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_track(Track? self, SseSerializer serializer);
+
+  @protected
   void sse_encode_opt_box_autoadd_u_32(int? self, SseSerializer serializer);
 
   @protected
   void sse_encode_output_device(OutputDevice self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_pending_action(PendingAction self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_pending_edit(PendingEdit self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_pin_kind(PinKind self, SseSerializer serializer);
 
   @protected
   void sse_encode_pinned_playlist(
@@ -1093,6 +1782,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_play_record(PlayRecord self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_play_sync_adoption(
+    PlaySyncAdoption self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_player_swipe_action(
@@ -1113,10 +1808,34 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_playlist_folder(
+    PlaylistFolder self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_queue_item(QueueItem self, SseSerializer serializer);
 
   @protected
   void sse_encode_queue_snapshot(QueueSnapshot self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_radio_result(RadioResult self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_radio_seed_kind(RadioSeedKind self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_radio_source(RadioSource self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_radio_summary(RadioSummary self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_remote_queue_offer(
+    RemoteQueueOffer self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_repeat_mode(RepeatMode self, SseSerializer serializer);
@@ -1158,6 +1877,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_search_result(SearchResult self, SseSerializer serializer);
 
   @protected
+  void sse_encode_server_capabilities(
+    ServerCapabilities self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_server_info(ServerInfo self, SseSerializer serializer);
 
   @protected
@@ -1182,6 +1907,27 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_stat_entry(StatEntry self, SseSerializer serializer);
 
   @protected
+  void sse_encode_station(Station self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_station_check(StationCheck self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_station_list(StationList self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_station_listen_time(
+    StationListenTime self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_station_write(StationWrite self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_streak(Streak self, SseSerializer serializer);
+
+  @protected
   void sse_encode_stream_quality(StreamQuality self, SseSerializer serializer);
 
   @protected
@@ -1194,10 +1940,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_swipe_set(SwipeSet self, SseSerializer serializer);
 
   @protected
+  void sse_encode_sync_outcome(SyncOutcome self, SseSerializer serializer);
+
+  @protected
   void sse_encode_theme_choice(ThemeChoice self, SseSerializer serializer);
 
   @protected
   void sse_encode_track(Track self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_tz_offset(TzOffset self, SseSerializer serializer);
 
   @protected
   void sse_encode_u_32(int self, SseSerializer serializer);
@@ -1210,6 +1962,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_unit(void self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_wrapped_entry(WrappedEntry self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_wrapped_track(WrappedTrack self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_year_in_sound(YearInSound self, SseSerializer serializer);
 }
 
 // Section: wire_class

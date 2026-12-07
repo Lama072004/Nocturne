@@ -213,6 +213,18 @@ object MediaCache {
             .setCacheWriteDataSinkFactory(null)
     }
 
+    /**
+     * Datenquelle für Radiosender (Live-Streams): NUR das Netz.
+     *
+     * WARUM kein Cache? Ein Live-Stream endet nie – er würde den
+     * Streaming-Cache leerräumen und beim nächsten Start Altes spielen.
+     * SICHERHEIT: Bewusst auch kein `DefaultDataSource`: Die Adresse eines
+     * Senders kommt vom Server (evtl. aus einer HLS-Liste) und darf nie auf
+     * Dateien oder content://-Adressen des Geräts zeigen.
+     * Den Kopf "Icy-MetaData" für Titelangaben setzt Media3 selbst.
+     */
+    fun liveDataSourceFactory(): DataSource.Factory = http()
+
     fun requirements(context: Context): Requirements = Requirements(
         if (prefs(context).getBoolean(PREF_WIFI_ONLY, true)) Requirements.NETWORK_UNMETERED
         else Requirements.NETWORK,

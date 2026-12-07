@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 
 import '../../app_state.dart';
 import '../../l10n.dart';
+import '../../l10n/wrapped_l10n.dart';
+import '../../library/home_cache.dart';
 import '../../src/rust/api/library.dart' as rust;
 import '../../src/rust/api/session.dart';
 import '../../src/rust/api/stats.dart' as stats;
@@ -10,6 +12,7 @@ import 'equalizer_screen.dart';
 import 'settings_screen.dart';
 import 'stats_screen.dart';
 import 'track_list_screen.dart';
+import 'wrapped_screen.dart';
 
 /// Profilseite: alles, was zum Nutzer gehört und kein eigener Tab sein soll.
 ///
@@ -25,7 +28,9 @@ class ProfileScreen extends StatefulWidget {
 
 class _ProfileScreenState extends State<ProfileScreen> {
   /// Kurzfassung der Statistik für die Karte oben (letzte 4 Wochen).
-  late final Future<stats.ListeningStats> _summary = stats.listeningStats(days: 28);
+  late Future<stats.ListeningStats> _summary = _loadSummary();
+
+  Future<stats.ListeningStats> _loadSummary() => stats.listeningStats(days: 28);
 
   /// "3 h 20 min" bzw. "45 min" aus Sekunden.
   static String formatListeningTime(int totalSeconds) {
@@ -35,7 +40,18 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 
   void _open(Widget screen) {
-    Navigator.of(context).push(MaterialPageRoute(builder: (_) => screen));
+    _reloadAfter(Navigator.of(context).push(MaterialPageRoute(builder: (_) => screen)));
+  }
+
+  /// Lädt die Statistik-Karte neu, sobald man von einer Unterseite
+  /// zurückkommt: Dort kann sich der Verlauf geändert haben (Testdaten,
+  /// Wiederherstellen, inzwischen gehörte Titel). Kein Timer nötig.
+  Future<void> _reloadAfter(Future<void> route) async {
+    await route;
+    if (!mounted) return;
+    setState(() {
+      _summary = _loadSummary();
+    });
   }
 
   Future<void> _logout() async {
@@ -54,6 +70,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
     if (confirmed != true || !mounted) return;
     final nav = Navigator.of(context, rootNavigator: true);
     await rust.logout();
+    // Zwischengespeicherte Startseite gehört zu diesem Konto: mit löschen.
+    await HomeCache.instance.clear();
     AppState.instance.loggedIn.value = false;
     // Zurück bis zur Wurzel, dort erscheint dann die Anmeldung.
     nav.popUntil((r) => r.isFirst);
@@ -205,6 +223,22 @@ class _ProfileScreenState extends State<ProfileScreen> {
             ),
           ),
           const SizedBox(height: 8),
+
+          // ---------------- Jahresrückblick ----------------
+          // Jederzeit erreichbar: vor dem 15.12. mit dem Stand von heute,
+          // danach der feste Rückblick; frühere Jahre über die Auswahl.
+          ListTile(
+            leading: Icon(Icons.auto_awesome, color: theme.colorScheme.primary),
+            title: Text(l.yisTitle),
+            subtitle: Text(
+              // Fest ab 16.12. 00:00 Ortszeit (Stichtag 15.12. einschließlich).
+              l.yisEntrySubtitle(
+                DateTime.now().year,
+                !DateTime.now().isBefore(DateTime(DateTime.now().year, 12, 16)),
+              ),
+            ),
+            onTap: () => _reloadAfter(WrappedScreen.open(context)),
+          ),
 
           // ---------------- Einträge ----------------
           ListTile(

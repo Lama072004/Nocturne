@@ -435,6 +435,8 @@ class L {
     SwipeAction.goToAlbum => _('Zum Album', 'Go to album'),
     SwipeAction.goToArtist => _('Zum Künstler', 'Go to artist'),
     SwipeAction.removeFromQueue => _('Entfernen', 'Remove'),
+    SwipeAction.rate => _('Bewerten', 'Rate'),
+    SwipeAction.togglePin => _('Anpinnen', 'Pin'),
   };
 
   String playerSwipeName(PlayerSwipeAction a) => switch (a) {

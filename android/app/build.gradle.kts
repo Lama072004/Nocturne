@@ -53,6 +53,9 @@ dependencies {
     // Alle Media3-Module müssen dieselbe Version haben.
     val media3 = "1.8.0"
     implementation("androidx.media3:media3-exoplayer:$media3")
+    //  - exoplayer-hls: manche Radiosender liefern HLS (.m3u8). Das Modul
+    //    steckt nicht im Kern; ohne es spielt ein solcher Sender nicht.
+    implementation("androidx.media3:media3-exoplayer-hls:$media3")
     implementation("androidx.media3:media3-session:$media3")
     //  - datasource/database: Cache für Downloads und Streaming
     //  - exoplayer-workmanager: setzt abgebrochene Downloads fort, sobald

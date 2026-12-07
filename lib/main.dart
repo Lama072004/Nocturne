@@ -7,7 +7,9 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'app_state.dart';
+import 'backup/backup_service.dart';
 import 'downloads/auto_sync.dart';
+import 'library/home_cache.dart';
 import 'prefs.dart';
 import 'src/rust/api/app.dart';
 import 'src/rust/api/library.dart' as rust;
@@ -15,7 +17,9 @@ import 'src/rust/api/settings.dart';
 import 'src/rust/api/stats.dart' as stats;
 import 'src/rust/frb_generated.dart';
 import 'theme/app_theme.dart';
+import 'ui/screens/backup_onboarding_screen.dart';
 import 'ui/screens/login_screen.dart';
+import 'ui/play_sync_prompt.dart';
 import 'ui/shell.dart';
 
 /// Start der App. Reihenfolge ist wichtig:
@@ -26,7 +30,11 @@ import 'ui/shell.dart';
 ///     App auch offline sofort startet.
 ///  4. Erst dann die UI starten. So kennt sie beim ersten Bild schon Theme
 ///     und Anmeldestatus und flackert nicht.
+///  5. Alles, was das erste Bild nicht braucht, folgt danach
+///     ([_afterFirstFrame]).
 Future<void> main() async {
+  // Misst vom Beginn des Dart-Codes an (ohne den Start des Android-Prozesses).
+  final clock = Stopwatch()..start();
   WidgetsFlutterBinding.ensureInitialized();
 
   // WICHTIG: Schlägt die Einrichtung fehl, MUSS trotzdem etwas angezeigt
@@ -34,42 +42,88 @@ Future<void> main() async {
   // bliebe für immer auf dem Startbild stehen – ohne jeden Hinweis, warum.
   // (Genau das ist auf einem Gerät mit 16-KB-Speicherseiten passiert, als
   // die Rust-Bibliothek nicht geladen werden konnte.)
+  final _StartupTimes times;
   try {
-    await _startUp();
+    times = await _startUp();
   } catch (error, stack) {
     runApp(StartupErrorApp(error: error, stack: stack));
     return;
   }
 
+  // WARUM vor `runApp` anmelden? Rückrufe laufen in der Reihenfolge ihrer
+  // Anmeldung. So startet z. B. der Player, bevor ein beim ersten Bild
+  // gebautes Widget (Frage „Weiterhören?“) seinen eigenen Rückruf ausführt.
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    // GENAU EINE Zeile, auch im Release sichtbar (`adb logcat`). Nur Zeiten,
+    // keine persönlichen Daten.
+    debugPrint(
+      'NOCTURNE_STARTUP rust=${times.rust} core=${times.core} '
+      'prefs=${times.prefs} firstFrame=${clock.elapsedMilliseconds}',
+    );
+    _afterFirstFrame();
+  });
   runApp(const MusicApp());
 }
 
-Future<void> _startUp() async {
-  // Zeitlimits: Lieber nach wenigen Sekunden eine klare Fehlermeldung als
-  // ein endloses Startbild, falls ein Schritt wider Erwarten hängt.
-  await RustLib.init().timeout(const Duration(seconds: 20));
+/// Dauer der Startschritte in Millisekunden.
+typedef _StartupTimes = ({int rust, int core, int prefs});
 
+/// Nur das, was das erste Bild braucht.
+Future<_StartupTimes> _startUp() async {
+  final clock = Stopwatch()..start();
+
+  // Verzeichnis und Speicherschlüssel hängen nicht von Rust ab: schon
+  // anfordern, während die Bibliothek lädt.
+  //
   // "Application Support" = privater App-Ordner, der NICHT im Dateimanager
   // sichtbar ist und bei Deinstallation gelöscht wird. Richtig für
   // Einstellungen und Anmeldedaten.
-  final dir = await getApplicationSupportDirectory();
+  //
+  // `ignore()`: Scheitert vorher schon Rust, soll nicht noch ein
+  // unbehandelter zweiter Fehler entstehen. Das `await` unten bekommt einen
+  // Fehler trotzdem.
+  final dirRequest = getApplicationSupportDirectory()..ignore();
+  final keyRequest = _storageKey();
+
+  // Zeitlimits: Lieber nach wenigen Sekunden eine klare Fehlermeldung als
+  // ein endloses Startbild, falls ein Schritt wider Erwarten hängt.
+  await RustLib.init().timeout(const Duration(seconds: 20));
+  final rustMs = clock.elapsedMilliseconds;
+
+  final dir = await dirRequest;
   await initCore(
     dataDir: dir.path,
-    storageKey: await _storageKey(),
+    storageKey: await keyRequest,
   ).timeout(const Duration(seconds: 20));
-  // Merkzettel der Oberfläche vorladen (Ansicht, Sortierung …), damit die
-  // erste Seite gleich in der gewohnten Darstellung erscheint.
-  await Prefs.instance.init();
+  // Enthält das Warten auf Verzeichnis und Schlüssel, soweit noch nötig.
+  final coreMs = clock.elapsedMilliseconds - rustMs;
 
+  // Merkzettel der Oberfläche (Ansicht, Sortierung …) und die Startseite vom
+  // letzten Mal vorladen, damit schon das erste Bild beides zeigen kann.
+  await Future.wait([
+    Prefs.instance.init(),
+    HomeCache.instance.load(dir.path),
+  ]);
+  final prefsMs = clock.elapsedMilliseconds - rustMs - coreMs;
+
+  return (rust: rustMs, core: coreMs, prefs: prefsMs);
+}
+
+/// Alles, was erst nach dem ersten Bild anlaufen muss. Nichts davon wird
+/// abgewartet: Die Anzeige aktualisiert sich selbst, sobald Werte da sind.
+void _afterFirstFrame() {
   AppState.instance.player.init();
   // Download-Einstellungen an Android geben und den Stand der Downloads laden.
-  // Nicht mit `await`: Der App-Start soll darauf nicht warten müssen. Fehler
-  // hier (z. B. Speicher nicht lesbar) dürfen den Start nicht verhindern.
+  // Fehler hier (z. B. Speicher nicht lesbar) dürfen nicht stören.
   AppState.instance.downloads
       .init(AppState.instance.settings.value)
       // Danach einmal abgleichen, was automatisch heruntergeladen sein soll.
       .then((_) => AutoSync.run())
       .catchError((_) {});
+  // Angepinnte Einträge für die Bibliothek laden und noch wartende
+  // Favoriten/Bewertungen über die Anzeige legen bzw. nachreichen.
+  AppState.instance.pins.load();
+  AppState.instance.syncPendingEdits();
   _watchNetwork();
 }
 
@@ -164,6 +218,12 @@ void _watchNetwork() {
     }
     if (wasOffline && kind != rust.NetworkKind.none) {
       stats.flushScrobbles().catchError((_) {});
+      // Offline gesetzte Favoriten und Bewertungen ebenso.
+      app.syncPendingEdits();
+      // Senderliste auffrischen (auch ohne Netz bleibt die alte stehen).
+      app.stations.refresh();
+      // Songtexte für offline geladene Titel nachholen (Roadmap Punkt 9).
+      app.downloads.backfillLyrics();
     }
   }
 
@@ -199,11 +259,23 @@ class MusicApp extends StatelessWidget {
             GlobalCupertinoLocalizations.delegate,
           ],
           // Angemeldet -> App, sonst Anmeldung. Wechselt automatisch beim
-          // An- und Abmelden.
-          home: ValueListenableBuilder<bool>(
-            valueListenable: app.loggedIn,
-            builder: (_, loggedIn, __) =>
-                loggedIn ? const AppShell() : const LoginScreen(),
+          // An- und Abmelden. Um die App liegt die Frage „Auf anderem Gerät
+          // weiterhören?“ (prüft beim Start und beim Zurückkehren).
+          //
+          // Davor (nur bis sie beantwortet ist) die Frage nach dem Backup
+          // (Roadmap Punkt 7) – vor der Anmeldung, damit man auf einem neuen
+          // Handy erst den alten Stand zurückholt.
+          home: ListenableBuilder(
+            listenable: Prefs.instance,
+            builder: (_, __) =>
+                Prefs.instance.get(kBackupOnboardingPref) == null
+                ? const BackupOnboardingScreen()
+                : ValueListenableBuilder<bool>(
+                    valueListenable: app.loggedIn,
+                    builder: (_, loggedIn, __) => loggedIn
+                        ? const PlaySyncPrompt(child: AppShell())
+                        : const LoginScreen(),
+                  ),
           ),
         );
       },

@@ -7,22 +7,12 @@ import '../frb_generated.dart';
 import 'models.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `entries`
+// These functions are ignored because they are not marked as `pub`: `effective_duration_ms`, `entries`, `played_at_secs`, `report_play`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Meldet dem Server "läuft gerade". Rein informativ, Fehler sind egal.
 Future<void> reportNowPlaying({required String trackId}) =>
     RustLib.instance.api.crateApiStatsReportNowPlaying(trackId: trackId);
-
-/// Ein Titel wurde gehört. `listened_secs` = tatsächlich gehörte Zeit.
-///
-/// Ob ein Titel als "gehört" zählt, entscheidet die Dart-Seite nach der
-/// üblichen Scrobble-Regel (mindestens die Hälfte oder 4 Minuten).
-Future<void> reportPlay({required Track track, required int listenedSecs}) =>
-    RustLib.instance.api.crateApiStatsReportPlay(
-      track: track,
-      listenedSecs: listenedSecs,
-    );
 
 /// Schickt wartende Scrobbles an den Server, älteste zuerst.
 ///
@@ -37,6 +27,13 @@ Future<ListeningStats> listeningStats({int? days}) =>
 
 Future<List<PlayRecord>> recentPlays({required int limit}) =>
     RustLib.instance.api.crateApiStatsRecentPlays(limit: limit);
+
+/// „Lange nicht gehört“ (Roadmap Punkt 8): Alben, die früher oft und seit
+/// Monaten nicht mehr gehört wurden – allein aus dem eigenen Verlauf, ohne
+/// Netz. Leer, solange der Verlauf dafür nicht reicht; die Startseite blendet
+/// die Reihe dann aus. Regeln: siehe `core::forgotten`.
+Future<List<Album>> forgottenAlbums({required int limit}) =>
+    RustLib.instance.api.crateApiStatsForgottenAlbums(limit: limit);
 
 class DayCount {
   /// Kalendertag in Ortszeit, "JJJJ-MM-TT".

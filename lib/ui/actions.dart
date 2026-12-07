@@ -3,12 +3,16 @@ import 'package:flutter/services.dart';
 
 import '../app_state.dart';
 import '../l10n.dart';
+import '../l10n/edit_l10n.dart';
 import '../src/rust/api/library.dart' as rust;
 import '../src/rust/api/models.dart';
+import '../src/rust/api/organize.dart' as organize;
+import '../src/rust/api/organize.dart' show PinKind;
 import '../src/rust/api/settings.dart';
 import 'screens/album_screen.dart';
 import 'screens/artist_screen.dart';
 import 'widgets/quick_hint.dart';
+import 'widgets/star_rating.dart';
 
 /// Kurze Meldung am unteren Rand (wie die "Toast"-Hinweise bei Spotify).
 void showToast(BuildContext context, String text) {
@@ -33,12 +37,16 @@ void showToast(BuildContext context, String text) {
 /// einer Album-Zeile alle). Sie werden erst bei Bedarf geladen.
 /// [queueIndex] ist nur in der Warteschlange gesetzt.
 /// [favorite] beschreibt, WAS favorisiert wird (Titel, Album oder Künstler).
+/// [rating] beschreibt, was bewertet wird; [pin], was angepinnt wird (nur
+/// Sammlungen – bei Titeln bleibt es `null`, dann gibt es einen Hinweis).
 Future<void> runSwipeAction(
   BuildContext context,
   SwipeAction action, {
   required Future<List<Track>> Function() tracks,
   int? queueIndex,
   ({StarKind kind, String id, bool starred})? favorite,
+  ({StarKind kind, String id, String title, int? fromServer})? rating,
+  ({PinKind kind, String id, String name, String? coverArtId})? pin,
 }) async {
   final l = L.of(context);
   final app = AppState.instance;
@@ -123,7 +131,44 @@ Future<void> runSwipeAction(
           favorite.id,
           favorite.starred,
         );
-        toast(now ? l.addedToFavorites : l.removedFromFavorites);
+        final text = now ? l.addedToFavorites : l.removedFromFavorites;
+        // Offline vorgemerkt: sagen, dass es noch nicht beim Server ist.
+        toast(app.favorites.lastQueued ? '$text · ${l.queuedForLater}' : text);
+
+      case SwipeAction.rate:
+        if (rating == null) {
+          // z. B. Playlists: Die lassen sich bei keinem Server bewerten.
+          toast(l.rateNotAvailable);
+          return;
+        }
+        if (!context.mounted) return;
+        await showRatingSheet(
+          context,
+          kind: rating.kind,
+          id: rating.id,
+          title: rating.title,
+          fromServer: rating.fromServer,
+        );
+
+      case SwipeAction.togglePin:
+        if (pin == null) {
+          toast(l.tracksCannotBePinned);
+          return;
+        }
+        try {
+          final now = await app.pins.toggle(
+            pin.kind,
+            pin.id,
+            pin.name,
+            coverArtId: pin.coverArtId,
+          );
+          HapticFeedback.lightImpact();
+          toast(now ? l.pinnedToTop : l.unpinned);
+        } catch (_) {
+          // Einziger erwartbarer Fehler: Höchstzahl erreicht. Den Text
+          // bauen wir selbst, damit er in der App-Sprache erscheint.
+          toast(l.pinLimit(organize.maxPins()));
+        }
 
       case SwipeAction.download:
         final n = await app.downloads.download(
@@ -233,7 +278,10 @@ Future<void> showAddToPlaylistSheet(
                   child: Center(child: CircularProgressIndicator()),
                 )
               else
+                // Fremde und vom Server erzeugte Playlists ausblenden: Dort
+                // hinzuzufügen würde nur mit einem Fehler scheitern.
                 for (final p in playlists)
+                  if (!p.readOnly)
                   ListTile(
                     leading: const Icon(Icons.queue_music),
                     title: Text(p.name),

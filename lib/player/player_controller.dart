@@ -4,11 +4,36 @@ import 'package:flutter/foundation.dart';
 
 import '../prefs.dart';
 import '../src/rust/api/models.dart';
+import '../src/rust/api/play_sync.dart';
 import '../src/rust/api/queue.dart';
 import 'native_player.dart';
 
 /// Merkzettel-Schlüssel für die Crossfade-Dauer (Sekunden als Text).
 const kCrossfadePref = 'playback.crossfade';
+
+/// Der Radiosender, der gerade im Player liegt.
+@immutable
+class LiveStation {
+  const LiveStation(this.id, this.name);
+
+  final String id;
+  final String name;
+}
+
+/// Zustand für die Anzeige direkt nach einem App-Neustart.
+///
+/// Der native Player ist dann noch leer (er lädt die Warteschlange erst beim
+/// Druck auf Play) und meldet Position 0. Rust kennt aber die gemerkte Stelle.
+/// Solange nativ nichts geladen ist, zeigen wir diese; sonst gilt [state].
+NativePlayerState restoredState(
+  NativePlayerState state, {
+  required int savedMs,
+  required int? durationSecs,
+}) {
+  if (state.entryId != null || savedMs <= 0) return state;
+  if (durationSecs == null || durationSecs <= 0) return state;
+  return NativePlayerState(positionMs: savedMs, durationMs: durationSecs * 1000);
+}
 
 /// Verbindet die zwei Hälften der Wiedergabe:
 ///
@@ -31,6 +56,12 @@ const kCrossfadePref = 'playback.crossfade';
 /// würde den Stand des schnelleren überschreiben, und die Wiedergabe spränge
 /// im schlimmsten Fall auf den vorherigen Titel zurück.
 ///
+/// # Radiosender
+/// Ein Sender steht ALLEIN im nativen Player; die Warteschlange in Rust bleibt
+/// dabei unverändert (kein Titelwechsel wird gemeldet, nichts wird dorthin
+/// geschrieben). [stopStation] lädt sie wieder – pausiert, an der alten Stelle.
+/// Solange [live] gesetzt ist, gibt es keinen [currentTrack].
+///
 /// Die UI hört per [ChangeNotifier] zu. Das reicht hier völlig; ein
 /// zusätzliches State-Management-Paket würde nur Abhängigkeiten bringen.
 class PlayerController extends ChangeNotifier {
@@ -43,8 +74,34 @@ class PlayerController extends ChangeNotifier {
   /// Aktueller Stand des nativen Players.
   NativePlayerState state = const NativePlayerState();
 
-  Track? get currentTrack => snapshot?.current?.track;
-  bool get hasTrack => snapshot?.current != null;
+  /// Beim Start gemerkte Stelle und der Eintrag, zu dem sie gehört.
+  int _savedMs = 0;
+  String? _savedEntryId;
+
+  /// Wie [state], ergänzt um die gemerkte Stelle (siehe [restoredState]). Nur
+  /// für Anzeigen ohne Spulen: Der leere native Player nähme keinen Seek an.
+  NativePlayerState get displayState {
+    final current = snapshot?.current;
+    if (isRadio || current == null || current.entryId != _savedEntryId) {
+      return state;
+    }
+    return restoredState(
+      state,
+      savedMs: _savedMs,
+      durationSecs: current.track.durationSecs,
+    );
+  }
+
+  /// Der laufende (oder pausierte) Radiosender, sonst `null`.
+  LiveStation? live;
+  bool get isRadio => live != null;
+
+  /// Bei Radio `null`: Der Titel der Warteschlange läuft ja gerade nicht.
+  Track? get currentTrack => isRadio ? null : snapshot?.current?.track;
+
+  /// "Es ist etwas im Player" – auch ein Sender zählt: "Zur Warteschlange"
+  /// darf ihn dann nicht verdrängen.
+  bool get hasTrack => isRadio || snapshot?.current != null;
   bool get shuffle => snapshot?.shuffle ?? false;
   RepeatMode get repeat => snapshot?.repeat ?? RepeatMode.off;
 
@@ -79,6 +136,12 @@ class PlayerController extends ChangeNotifier {
     // zeigt die UI sofort den richtigen Titel und die Warteschlange.
     _serial(() async {
       snapshot = await queueSnapshot();
+      // Einmal beim Start lesen, nicht bei jedem Neuzeichnen (Datenbank).
+      // Hat der native Player schon etwas geladen, wird sie nicht gebraucht.
+      if (_lastState?.entryId == null) {
+        _savedMs = queueSavedPosition();
+        _savedEntryId = snapshot?.current?.entryId;
+      }
       notifyListeners();
     });
     // Crossfade-Dauer an den Dienst geben. Er merkt sie sich zwar selbst
@@ -118,6 +181,20 @@ class PlayerController extends ChangeNotifier {
     final previous = _lastState;
     _lastState = s;
     state = s;
+    // Ab dem ersten geladenen Eintrag zählt nur noch der native Player; die
+    // Stelle vom Start wäre später (z. B. nach "Leeren") veraltet.
+    if (s.entryId != null) _savedEntryId = null;
+
+    // Sender oder Titel? Der native Player ist die Wahrheit (Radio kann auch
+    // aus Android Auto gestartet worden sein).
+    final entry = s.entryId;
+    final radio = entry != null && entry.startsWith(kStationPrefix);
+    live = radio
+        ? LiveStation(
+            entry.substring(kStationPrefix.length),
+            s.stationName ?? live?.name ?? '',
+          )
+        : null;
 
     // Sleep-Timer ist abgelaufen bzw. hat pausiert -> Anzeige zurücksetzen.
     if (!s.isPlaying &&
@@ -130,6 +207,25 @@ class PlayerController extends ChangeNotifier {
     }
     _lastWasPlaying = s.isPlaying;
     notifyListeners();
+    // Radio hat mit der Warteschlange nichts zu tun: weder nach neuen Titeln
+    // sehen noch Rust einen Titelwechsel melden.
+    if (radio) return;
+
+    // Autoplay hängt im DIENST Titel an (auch ohne Oberfläche, siehe
+    // PlaybackService.maybeAutoplay). Rust kennt sie schon; mehr Einträge im
+    // Player als in unserem Stand -> Stand neu holen, damit die
+    // Warteschlange sie zeigt. Nur bei MEHR: Weniger ist normal, wenn nicht
+    // abspielbare Titel (offline, nicht geladen) weggelassen wurden.
+    final known = snapshot?.nativeItems.length;
+    if (known != null && s.count > known) {
+      _serial(() async {
+        final fresh = await queueSnapshot();
+        if (fresh.nativeItems.length != snapshot?.nativeItems.length) {
+          snapshot = fresh;
+          notifyListeners();
+        }
+      });
+    }
 
     final id = s.entryId;
     if (id == null) return;
@@ -222,11 +318,72 @@ class PlayerController extends ChangeNotifier {
         name: name,
       );
       snapshot = snap;
+      live = null;
       notifyListeners();
       // Hier kompletter Austausch: Es soll ja ein neuer Titel starten.
       await _native.setQueue(_items(snap), snap.nativeIndex);
     });
   }
+
+  /// „Auf anderem Gerät weiterhören“: übernimmt den zuvor angebotenen
+  /// Server-Stand (siehe `play_sync_check`). Lädt Titel und Position, spielt
+  /// aber NICHT los – der Nutzer hört vielleicht gerade nicht hin (Kopfhörer
+  /// am anderen Gerät); ein Tippen auf Play genügt. `false`, wenn es nichts
+  /// (mehr) zu übernehmen gab.
+  ///
+  /// In der Kette ([_serial]), weil `playSyncAccept` die Warteschlange in
+  /// Rust ersetzt und sich nicht mit einem Titelwechsel überholen darf.
+  Future<bool> adoptRemoteQueue() => _serial(() async {
+    final adoption = playSyncAccept();
+    if (adoption == null) return false;
+    final snap = adoption.snapshot;
+    snapshot = snap;
+    live = null;
+    notifyListeners();
+    await _native.setQueue(
+      _items(snap),
+      snap.nativeIndex,
+      play: false,
+      position: Duration(milliseconds: adoption.positionMs.toInt()),
+    );
+    return true;
+  });
+
+  /// Spielt einen Radiosender als Live-Stream. Die Warteschlange bleibt in
+  /// Rust liegen; die Stelle im Titel sichert der Dienst beim Wechsel.
+  Future<void> playStation(String id, String name) async {
+    // "Bis zum Titelende" gibt es bei Live nicht.
+    if (sleepAtTrackEnd) await setSleepTimer(0);
+    await _serial(() async {
+      live = LiveStation(id, name);
+      notifyListeners();
+      await _native.setQueue([
+        NativeQueueItem(
+          entryId: '$kStationPrefix$id',
+          songId: '',
+          title: name,
+          stationId: id,
+        ),
+      ], 0);
+    });
+  }
+
+  /// "Radio beenden": Die vorherige Warteschlange kommt zurück – pausiert und
+  /// an der gemerkten Stelle. Ohne Warteschlange wird der Player geleert.
+  Future<void> stopStation() => _serial(() async {
+    if (!isRadio) return;
+    final snap = await queueSnapshot();
+    final position = Duration(milliseconds: queueSavedPosition());
+    snapshot = snap;
+    live = null;
+    notifyListeners();
+    await _native.setQueue(
+      _items(snap),
+      snap.nativeIndex,
+      play: false,
+      position: position,
+    );
+  });
 
   /// Wie [playContext], aber gemischt (Knopf "Zufällig").
   Future<void> playShuffled(List<Track> tracks, {String? name}) async {
@@ -310,6 +467,13 @@ class PlayerController extends ChangeNotifier {
   Future<void> skipToUpcoming(int upcomingIndex) => _serial(() async {
     final snap = snapshot;
     if (snap == null) return;
+    // Während Radio liegt nur der Sender im Player: Liste neu setzen.
+    if (isRadio) {
+      live = null;
+      notifyListeners();
+      await _native.setQueue(_items(snap), snap.nativeIndex + 1 + upcomingIndex);
+      return;
+    }
     // In der Kette ist der Schnappschuss aktuell, der Index also gültig.
     // Media3 springt; das Titelwechsel-Event zieht Rust automatisch nach.
     await _native.skipTo(snap.nativeIndex + 1 + upcomingIndex);
@@ -321,7 +485,9 @@ class PlayerController extends ChangeNotifier {
 
   Future<void> togglePlay() =>
       state.isPlaying ? _native.pause() : _native.play();
-  Future<void> next() => _native.next();
-  Future<void> previous() => _native.previous();
-  Future<void> seekTo(Duration pos) => _native.seekTo(pos);
+  // Bei Radio gibt es weder Titelsprünge noch Spulen.
+  Future<void> next() => isRadio ? Future.value() : _native.next();
+  Future<void> previous() => isRadio ? Future.value() : _native.previous();
+  Future<void> seekTo(Duration pos) =>
+      isRadio ? Future.value() : _native.seekTo(pos);
 }

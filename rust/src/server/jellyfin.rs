@@ -50,6 +50,7 @@ use crate::api::models::{
     ReplayGainInfo, SearchResult, ServerInfo, ServerKind, StarKind, Starred, Track,
 };
 use crate::api::settings::{AudioFormat, StreamQuality};
+use crate::core::playlist_edit::{self, PlaylistEntry};
 
 /// Name, unter dem die App im Server-Dashboard (Geräte) auftaucht.
 const CLIENT_NAME: &str = "Nocturne";
@@ -207,6 +208,61 @@ fn status_error(status: StatusCode) -> Option<anyhow::Error> {
     } else {
         Some(anyhow!("Serverfehler (HTTP {})", status.as_u16()))
     }
+}
+
+/// "Diese Route gibt es hier nicht": Dann versuchen wir den älteren Weg.
+fn is_missing_route(status: StatusCode) -> bool {
+    status == StatusCode::NOT_FOUND || status == StatusCode::METHOD_NOT_ALLOWED
+}
+
+/// Wertet die Antwort von `GET /Playlists/{id}/Users/{userId}` aus (siehe
+/// `playlist_read_only`). Als eigene Funktion, damit sie ohne Netz testbar ist.
+fn read_only_from_permission(status: StatusCode, body: &[u8]) -> bool {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct Permission {
+        #[serde(default)]
+        can_edit: bool,
+    }
+    if status == StatusCode::FORBIDDEN {
+        return true;
+    }
+    if !status.is_success() {
+        return false;
+    }
+    serde_json::from_slice::<Permission>(body).map(|p| !p.can_edit).unwrap_or(false)
+}
+
+/// Einträge einer Playlist-Antwort. Einträge ohne `PlaylistItemId` (sollte
+/// nicht vorkommen) bekommen ihre Titel-ID, damit Positionen stimmen.
+fn entries_from_items(items: Vec<JItem>) -> Vec<PlaylistEntry> {
+    items
+        .into_iter()
+        .map(|i| PlaylistEntry { entry_id: i.playlist_item_id.unwrap_or_else(|| i.id.clone()), track_id: i.id })
+        .collect()
+}
+
+/// Wie [`entries_from_items`], aber NUR wenn jeder Eintrag eine echte
+/// `PlaylistItemId` hat. WARUM so streng? Zum Ersetzen und Umsortieren
+/// werden Einträge gezielt verschoben und gelöscht. Ein Eintrag ohne eigene
+/// ID ließe sich weder treffen noch löschen – nach "erst anhängen" stünde
+/// sein Titel dann doppelt in der Playlist. Lieber vorher abbrechen, ohne
+/// etwas geändert zu haben.
+fn strict_entries(items: Vec<JItem>) -> Result<Vec<PlaylistEntry>> {
+    if items.iter().any(|i| i.playlist_item_id.as_deref().is_none_or(str::is_empty)) {
+        bail!("Der Server liefert für diese Playlist keine Eintrags-IDs – nichts geändert");
+    }
+    Ok(entries_from_items(items))
+}
+
+/// 1–5 Sterne -> 0–10 des Servers. 0 = keine Bewertung.
+fn stars_to_ten(stars: u32) -> f64 {
+    f64::from(stars.min(5) * 2)
+}
+
+/// 0–10 des Servers -> 1–5 Sterne; 0 oder fehlend = unbewertet.
+fn stars_from_ten(rating: Option<f64>) -> Option<u32> {
+    rating.filter(|r| *r > 0.0).map(|r| ((r / 2.0).round() as u32).clamp(1, 5))
 }
 
 /// Datum für "zuletzt gehört". Die beiden Server erwarten verschiedene
@@ -390,10 +446,11 @@ impl JellyfinClient {
         new: &[&str],
         legacy: &[&str],
         params: &[(&str, &str)],
+        body: Option<serde_json::Value>,
     ) -> Result<()> {
         if self.flavor.has_new_user_routes() {
-            let resp = self.send_raw(method.clone(), new, params, None).await?;
-            if resp.status() != StatusCode::NOT_FOUND && resp.status() != StatusCode::METHOD_NOT_ALLOWED {
+            let resp = self.send_raw(method.clone(), new, params, body.clone()).await?;
+            if !is_missing_route(resp.status()) {
                 return match status_error(resp.status()) {
                     Some(e) => Err(e),
                     None => Ok(()),
@@ -401,7 +458,7 @@ impl JellyfinClient {
             }
         }
         // Die alte Route trägt den Benutzer im Pfad, `userId` im Query stört nicht.
-        self.send(method, legacy, params, None).await?;
+        self.send(method, legacy, params, body).await?;
         Ok(())
     }
 
@@ -611,10 +668,150 @@ impl JellyfinClient {
     pub async fn playlist(&self, id: &str) -> Result<PlaylistDetail> {
         let playlist = self.item(id).await?;
         let tracks = self.list(&["Playlists", id, "Items"], &[]).await?;
+        let mut playlist: Playlist = playlist.into();
+        playlist.read_only = self.playlist_read_only(id).await;
         Ok(PlaylistDetail {
-            playlist: playlist.into(),
+            playlist,
             tracks: tracks.into_iter().map(Into::into).collect(),
         })
+    }
+
+    /// Darf der angemeldete Nutzer diese Playlist ändern?
+    ///
+    /// Jellyfin (ab 10.9) kann Playlists mit anderen Nutzern teilen, auch nur
+    /// zum Lesen. `GET /Playlists/{id}/Users/{userId}` liefert dann
+    /// `CanEdit`. Für den Besitzer selbst antwortet der Server mit 404 (er
+    /// steht nicht in der Freigabeliste); ältere Server kennen die Route
+    /// nicht (ebenfalls 404). Beides heißt hier "änderbar". 403 heißt:
+    /// nicht einmal lesend freigegeben, also schreibgeschützt.
+    ///
+    /// Emby kennt keine geteilten Playlists: Jeder sieht nur seine eigenen.
+    /// Jeder Fehler (Netz) gilt als "änderbar": Scheitert das Speichern
+    /// später, zeigt die App die Meldung des Servers.
+    async fn playlist_read_only(&self, id: &str) -> bool {
+        if self.flavor == Flavor::Emby {
+            return false;
+        }
+        let Ok(resp) =
+            self.send_raw(Method::GET, &["Playlists", id, "Users", &self.creds.user_id], &[], None).await
+        else {
+            return false;
+        };
+        let status = resp.status();
+        let body = resp.bytes().await.unwrap_or_default();
+        read_only_from_permission(status, &body)
+    }
+
+    // -----------------------------------------------------------------------
+    // Playlists bearbeiten
+    // -----------------------------------------------------------------------
+
+    /// Einträge mit ihrer `PlaylistItemId` (zum Löschen und Verschieben nötig).
+    pub async fn playlist_entries(&self, id: &str) -> Result<Vec<PlaylistEntry>> {
+        let items = self.list(&["Playlists", id, "Items"], &[]).await?;
+        Ok(entries_from_items(items))
+    }
+
+    /// Entfernt Einträge über ihre Eintrags-IDs (nicht Titel-IDs: derselbe
+    /// Titel kann mehrfach in der Playlist stehen).
+    pub async fn remove_playlist_entries(&self, id: &str, entry_ids: &[String]) -> Result<()> {
+        for chunk in entry_ids.chunks(PLAYLIST_CHUNK) {
+            let joined = chunk.join(",");
+            self.send(Method::DELETE, &["Playlists", id, "Items"], &[("EntryIds", &joined)], None).await?;
+        }
+        Ok(())
+    }
+
+    /// Verschiebt einen Eintrag an Position `to` (gezählt wie bei
+    /// `Vec::insert` nach dem Herausnehmen; so rechnet auch der Server).
+    pub async fn move_playlist_entry(&self, id: &str, entry_id: &str, to: u32) -> Result<()> {
+        let to = to.to_string();
+        self.send(Method::POST, &["Playlists", id, "Items", entry_id, "Move", &to], &[], None).await?;
+        Ok(())
+    }
+
+    /// Bringt die Playlist auf die Titelfolge `song_ids` (gesammeltes
+    /// Verschieben und gespiegelte Smart-Playlists), ohne sie je zu leeren.
+    ///
+    /// Reihenfolge der Aufrufe (siehe `core::playlist_edit`): erst fehlende
+    /// Titel anhängen, dann nur überzählige Einträge löschen, zuletzt einzeln
+    /// per `Move` umsortieren. Nach jedem Aufruf ist die Playlist vollständig;
+    /// ein Abbruch kostet höchstens die richtige Reihenfolge, nie Titel.
+    ///
+    /// WARUM nicht "erst anhängen, dann ALLE alten löschen"? Jellyfin ab 10.9
+    /// überspringt beim Anhängen Titel, die schon in der Playlist stehen.
+    /// Danach alle alten Einträge zu löschen, löschte genau diese Titel.
+    pub async fn replace_playlist_tracks(&self, id: &str, song_ids: &[String]) -> Result<()> {
+        let entries = strict_entries(self.list(&["Playlists", id, "Items"], &[]).await?)?;
+        let plan = playlist_edit::sync_plan(&entries, song_ids);
+        self.append_to_playlist(id, &plan.add).await?;
+        self.remove_playlist_entries(id, &plan.remove).await?;
+        // Nach Anhängen/Löschen neu lesen: Die neuen Einträge haben erst jetzt
+        // ihre IDs. Hat sich nichts geändert, sparen wir uns die Anfrage.
+        let entries = if plan == playlist_edit::SyncPlan::default() {
+            entries
+        } else {
+            strict_entries(self.list(&["Playlists", id, "Items"], &[]).await?)?
+        };
+        for step in playlist_edit::reorder_steps(&entries, song_ids)? {
+            self.move_playlist_entry(id, &step.entry_id, step.to).await?;
+        }
+        Ok(())
+    }
+
+    /// Umbenennen.
+    ///
+    /// Jellyfin ab 10.9: `POST /Playlists/{id}` mit `{"Name": …}`; das darf
+    /// der Besitzer. Ältere Jellyfin und Emby kennen nur das allgemeine
+    /// Ändern eines Eintrags (`POST /Items/{id}` mit dem ganzen Eintrag).
+    /// Das verlangt dort meist ein Admin-Konto; sonst antwortet der Server
+    /// mit 403 und die App zeigt die Meldung.
+    pub async fn rename_playlist(&self, id: &str, name: &str) -> Result<()> {
+        if self.flavor == Flavor::Jellyfin {
+            let resp =
+                self.send_raw(Method::POST, &["Playlists", id], &[], Some(json!({ "Name": name }))).await?;
+            if !is_missing_route(resp.status()) {
+                return match status_error(resp.status()) {
+                    Some(e) => Err(e),
+                    None => Ok(()),
+                };
+            }
+        }
+        let bytes = self
+            .send(Method::GET, &["Users", &self.creds.user_id, "Items", id], &[], None)
+            .await?
+            .bytes()
+            .await?;
+        let mut item: serde_json::Value =
+            serde_json::from_slice(&bytes).context("Unerwartete Antwort vom Server")?;
+        item["Name"] = json!(name);
+        self.send(Method::POST, &["Items", id], &[], Some(item)).await?;
+        Ok(())
+    }
+
+    /// Löscht die Playlist (`DELETE /Items/{id}`, bei beiden Servern gleich).
+    pub async fn delete_playlist(&self, id: &str) -> Result<()> {
+        self.send(Method::DELETE, &["Items", id], &[], None).await?;
+        Ok(())
+    }
+
+    /// Bewertung über die Nutzerdaten des Eintrags (`Rating`, 0–10; bei uns
+    /// 1–5 Sterne, also mal 2). 0 entfernt die Bewertung. Gilt für Titel,
+    /// Alben und Künstler gleich.
+    ///
+    /// Jellyfin ab 10.9: `POST /UserItems/{id}/UserData`, sonst die alte
+    /// Route mit dem Benutzer im Pfad. Emby: nur die alte Route (nach Doku,
+    /// mangels Testserver nicht gegen einen echten Server geprüft).
+    pub async fn set_rating(&self, _kind: StarKind, id: &str, rating: u32) -> Result<()> {
+        let body = json!({ "Rating": stars_to_ten(rating) });
+        self.send_with_fallback(
+            Method::POST,
+            &["UserItems", id, "UserData"],
+            &["Users", &self.creds.user_id, "Items", id, "UserData"],
+            &[("userId", &self.creds.user_id)],
+            Some(body),
+        )
+        .await
     }
 
     /// Legt eine Playlist an und gibt ihre ID zurück.
@@ -713,6 +910,7 @@ impl JellyfinClient {
             &["UserFavoriteItems", id],
             &["Users", &self.creds.user_id, "FavoriteItems", id],
             &[("userId", &self.creds.user_id)],
+            None,
         )
         .await
     }
@@ -740,6 +938,7 @@ impl JellyfinClient {
                 &["UserPlayedItems", song_id],
                 &["Users", &self.creds.user_id, "PlayedItems", song_id],
                 &params,
+                None,
             )
             .await
         } else {
@@ -792,6 +991,24 @@ impl JellyfinClient {
         Ok(build_search(artists, albums, tracks))
     }
 
+    /// „Instant Mix“: ähnliche Titel zu einem Titel, Album oder Künstler
+    /// (`GET /Items/{id}/InstantMix`, bei Jellyfin und Emby gleich).
+    ///
+    /// Der Server rechnet die Mischung selbst aus Genres und Künstlern der
+    /// Bibliothek; ein externer Dienst ist nicht nötig. Der Ausgangstitel
+    /// steht oft selbst mit in der Liste – das bereinigt der Aufrufer
+    /// (`core::autoplay`), weil er auch die übrigen Doppelten entfernt.
+    /// „Nicht gefunden“ (alter Server, unbekannte ID) heißt hier: nichts
+    /// Ähnliches, kein Fehler.
+    pub async fn instant_mix(&self, id: &str, count: u32) -> Result<Vec<Track>> {
+        let limit = count.to_string();
+        match self.list(&["Items", id, "InstantMix"], &[("Limit", &limit)]).await {
+            Ok(items) => Ok(items.into_iter().map(Into::into).collect()),
+            Err(e) if e.to_string().contains("HTTP 404") => Ok(Vec::new()),
+            Err(e) => Err(e),
+        }
+    }
+
     /// Alle Titel der Bibliothek, seitenweise (für die lokale Kopie, auf der
     /// die Smart-Playlists rechnen).
     ///
@@ -814,9 +1031,15 @@ impl JellyfinClient {
 
     /// Schreibt eine Playlist komplett neu (für gespiegelte Smart-Playlists).
     ///
-    /// Mit `existing_id` wird der Inhalt ersetzt: erst alle Einträge löschen,
-    /// dann die neuen anfügen. Gibt es die Playlist nicht mehr (am Server
-    /// gelöscht), legen wir sie neu an. Gibt die ID der Playlist zurück.
+    /// Mit `existing_id` wird der Inhalt angeglichen
+    /// ([`Self::replace_playlist_tracks`]: nie leeren, nur gezielt ändern).
+    /// Gibt es die Playlist nicht mehr (am Server gelöscht, HTTP 404), legen
+    /// wir sie neu an. Gibt die ID der Playlist zurück.
+    ///
+    /// WARUM nur bei 404 neu anlegen? Früher führte JEDER Fehler (auch ein
+    /// kurzer Serverfehler mitten im Ersetzen) zu einer zweiten Playlist mit
+    /// gleichem Namen. Andere Fehler gehen jetzt an den Aufrufer; der
+    /// versucht es beim nächsten Öffnen erneut.
     pub async fn write_playlist(
         &self,
         existing_id: Option<&str>,
@@ -824,23 +1047,13 @@ impl JellyfinClient {
         song_ids: &[String],
     ) -> Result<Option<String>> {
         if let Some(id) = existing_id {
-            if self.replace_playlist_items(id, song_ids).await.is_ok() {
-                return Ok(Some(id.to_owned()));
+            match self.replace_playlist_tracks(id, song_ids).await {
+                Ok(()) => return Ok(Some(id.to_owned())),
+                Err(e) if !e.to_string().contains("HTTP 404") => return Err(e),
+                Err(_) => {}
             }
         }
         self.create_playlist_id(name, song_ids).await.map(Some)
-    }
-
-    async fn replace_playlist_items(&self, id: &str, song_ids: &[String]) -> Result<()> {
-        // Gelöscht wird über die `PlaylistItemId` des Eintrags, nicht über die
-        // Titel-ID: Dieselbe Titel-ID kann mehrfach in einer Playlist stehen.
-        let current = self.list(&["Playlists", id, "Items"], &[]).await?;
-        let entries: Vec<&str> = current.iter().filter_map(|i| i.playlist_item_id.as_deref()).collect();
-        for chunk in entries.chunks(PLAYLIST_CHUNK) {
-            let joined = chunk.join(",");
-            self.send(Method::DELETE, &["Playlists", id, "Items"], &[("EntryIds", &joined)], None).await?;
-        }
-        self.append_to_playlist(id, song_ids).await
     }
 
     /// Cover-URL in passender Größe.
@@ -1031,6 +1244,10 @@ impl JItem {
         self.user_data.as_ref().is_some_and(|u| u.is_favorite)
     }
 
+    fn stars(&self) -> Option<u32> {
+        stars_from_ten(self.user_data.as_ref().and_then(|u| u.rating))
+    }
+
     fn duration_secs(&self) -> Option<u32> {
         // Auf ganze Sekunden runden wie die Zeitanzeige im Player.
         self.run_time_ticks.map(|t| ((t + TICKS_PER_SEC / 2) / TICKS_PER_SEC).min(u64::from(u32::MAX)) as u32)
@@ -1047,6 +1264,7 @@ impl From<JItem> for Album {
         Album {
             cover_art_id: i.own_cover(),
             starred: i.is_favorite(),
+            user_rating: i.stars(),
             duration_secs: i.duration_secs(),
             artist: i.album_artist.clone().or_else(|| i.artists.first().cloned()),
             artist_id: i.album_artists.first().or(i.artist_items.first()).map(|a| a.id.clone()),
@@ -1063,6 +1281,7 @@ impl From<JItem> for Artist {
         Artist {
             cover_art_id: i.own_cover(),
             starred: i.is_favorite(),
+            user_rating: i.stars(),
             // 0 ist auf dem Demo-Server auch bei Künstlern mit Album zu sehen
             // (Zähler nicht immer berechnet) – dann lieber "unbekannt".
             album_count: i.album_count.filter(|n| *n > 0),
@@ -1080,6 +1299,8 @@ impl From<JItem> for Playlist {
             song_count: i.child_count,
             // Der Besitzer steht in der Antwort nicht direkt.
             owner: None,
+            // Wird für die Detailansicht eigens abgefragt (`playlist_read_only`).
+            read_only: false,
             name: i.name.unwrap_or_default(),
             id: i.id,
         }
@@ -1094,7 +1315,7 @@ impl From<JItem> for Track {
             (Some(_), Some(album_id)) => Some(album_id.clone()),
             _ => i.own_cover(),
         };
-        let rating = i.user_data.as_ref().and_then(|u| u.rating).filter(|r| *r > 0.0);
+        let user_rating = i.stars();
         Track {
             cover_art_id,
             duration_secs: i.duration_secs(),
@@ -1110,9 +1331,10 @@ impl From<JItem> for Track {
                 track_gain_db: Some(g),
                 ..Default::default()
             }),
-            user_rating: rating.map(|r| ((r / 2.0).round() as u32).clamp(1, 5)),
+            user_rating,
             play_count: i.user_data.as_ref().and_then(|u| u.play_count),
             added_at: i.date_created.as_deref().and_then(parse_iso_utc),
+            album_artist: i.album_artist.clone(),
             album: i.album,
             album_id: i.album_id,
             title: i.name.unwrap_or_default(),
@@ -1436,5 +1658,85 @@ mod tests {
         let c = client(Flavor::Jellyfin, "https://j.example");
         let u = c.cover_url("../../Users", 64);
         assert!(!u.contains("/../"), "{u}");
+    }
+
+    /// Nachgebaute Antwort von `/Playlists/{id}/Items`: derselbe Titel steht
+    /// zweimal darin, jede Stelle hat ihre eigene `PlaylistItemId`.
+    #[test]
+    fn playlist_entries_keep_their_entry_ids() {
+        let items = parse_items(
+            r#"{"Items":[
+                {"Id":"t1","Name":"A","PlaylistItemId":"e1"},
+                {"Id":"t2","Name":"B","PlaylistItemId":"e2"},
+                {"Id":"t1","Name":"A","PlaylistItemId":"e3"}]}"#,
+        );
+        let entries = entries_from_items(items);
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[2], PlaylistEntry { track_id: "t1".into(), entry_id: "e3".into() });
+    }
+
+    /// Fehlt auch nur EINE `PlaylistItemId`, wird vor jeder Änderung
+    /// abgebrochen – sonst stünde dieser Titel nach "erst anhängen" doppelt da.
+    #[test]
+    fn replace_refuses_entries_without_item_id() {
+        let ok = r#"{"Items":[{"Id":"t1","Name":"A","PlaylistItemId":"e1"}]}"#;
+        assert!(strict_entries(parse_items(ok)).is_ok());
+        let missing = r#"{"Items":[{"Id":"t1","Name":"A","PlaylistItemId":"e1"},{"Id":"t2","Name":"B"}]}"#;
+        assert!(strict_entries(parse_items(missing)).is_err());
+        let empty = r#"{"Items":[{"Id":"t1","Name":"A","PlaylistItemId":""}]}"#;
+        assert!(strict_entries(parse_items(empty)).is_err());
+    }
+
+    /// Antworten von `GET /Playlists/{id}/Users/{userId}` (Jellyfin 10.9+).
+    #[test]
+    fn read_only_from_share_permission() {
+        // Geteilt mit Schreibrecht / nur Lesen.
+        assert!(!read_only_from_permission(StatusCode::OK, br#"{"UserId":"u1","CanEdit":true}"#));
+        assert!(read_only_from_permission(StatusCode::OK, br#"{"UserId":"u1","CanEdit":false}"#));
+        // Besitzer (steht nicht in der Freigabeliste) oder alter Server ohne Route.
+        assert!(!read_only_from_permission(StatusCode::NOT_FOUND, b""));
+        // Nicht einmal lesend freigegeben.
+        assert!(read_only_from_permission(StatusCode::FORBIDDEN, b""));
+    }
+
+    #[test]
+    fn ratings_convert_between_stars_and_ten() {
+        assert_eq!(stars_to_ten(4), 8.0);
+        assert_eq!(stars_to_ten(9), 10.0); // mehr als 5 Sterne gibt es nicht
+        assert_eq!(stars_to_ten(0), 0.0); // entfernen
+        assert_eq!(stars_from_ten(Some(7.0)), Some(4));
+        assert_eq!(stars_from_ten(Some(0.0)), None);
+        let albums = parse_items(
+            r#"{"Items":[{"Id":"al","Name":"X","UserData":{"Rating":6.0,"IsFavorite":false}}]}"#,
+        );
+        let album: Album = albums.into_iter().next().unwrap().into();
+        assert_eq!(album.user_rating, Some(3));
+    }
+
+    #[test]
+    fn edit_urls_for_both_flavors() {
+        let j = client(Flavor::Jellyfin, "https://j.example");
+        let u = j.url(&["Playlists", "p1", "Items", "e3", "Move", "0"], &[]);
+        assert!(u.starts_with("https://j.example/Playlists/p1/Items/e3/Move/0?"), "{u}");
+        let e = client(Flavor::Emby, "https://e.example");
+        let u = e.url(&["Users", "u1", "Items", "t1", "UserData"], &[]);
+        assert!(u.starts_with("https://e.example/emby/Users/u1/Items/t1/UserData?"), "{u}");
+        let u = e.url(&["Items", "p1"], &[]);
+        assert!(u.starts_with("https://e.example/emby/Items/p1?"), "{u}");
+    }
+
+    /// Instant Mix (Radio/Autoplay) liegt bei beiden unter /Items/{id}/InstantMix.
+    #[test]
+    fn instant_mix_urls_for_both_flavors() {
+        let j = client(Flavor::Jellyfin, "https://j.example");
+        let u = j.url(&["Items", "s1", "InstantMix"], &[("Limit", "20")]);
+        assert!(u.starts_with("https://j.example/Items/s1/InstantMix?") && u.contains("Limit=20"), "{u}");
+        let e = client(Flavor::Emby, "https://e.example");
+        let u = e.url(&["Items", "s1", "InstantMix"], &[]);
+        assert!(u.starts_with("https://e.example/emby/Items/s1/InstantMix?"), "{u}");
+        // Album-Künstler kommt mit dem Titel an (für „gleicher Album-Künstler“).
+        let items = parse_items(r#"{"Items":[{"Id":"t1","Name":"T","Type":"Audio","AlbumArtist":"Band"}]}"#);
+        let t: Track = items.into_iter().next().unwrap().into();
+        assert_eq!(t.album_artist.as_deref(), Some("Band"));
     }
 }

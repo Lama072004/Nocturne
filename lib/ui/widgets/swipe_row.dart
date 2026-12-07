@@ -199,4 +199,6 @@ IconData swipeActionIcon(SwipeAction a) => switch (a) {
   SwipeAction.goToAlbum => Icons.album_outlined,
   SwipeAction.goToArtist => Icons.person_outline,
   SwipeAction.removeFromQueue => Icons.delete_outline,
+  SwipeAction.rate => Icons.star_outline,
+  SwipeAction.togglePin => Icons.push_pin_outlined,
 };

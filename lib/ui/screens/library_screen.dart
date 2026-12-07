@@ -2,17 +2,26 @@ import 'package:flutter/material.dart';
 
 import '../../app_state.dart';
 import '../../l10n.dart';
+import '../../l10n/edit_l10n.dart';
 import '../../l10n/library_l10n.dart';
+import '../../l10n/stations_l10n.dart';
+import '../../library/pins.dart' show pinnedFirst;
 import '../../prefs.dart';
+import '../../src/rust/api/edits.dart' as edits;
 import '../../src/rust/api/library.dart' as rust;
 import '../../src/rust/api/local.dart' as local;
 import '../../src/rust/api/models.dart';
+import '../../src/rust/api/organize.dart' as organize;
+import '../../src/rust/api/settings.dart' show SwipeAction;
 import '../../src/rust/api/smart.dart' as smart;
 import '../actions.dart';
 import '../widgets/album_widgets.dart';
 import '../widgets/async_view.dart';
+import '../widgets/context_menu.dart';
 import '../widgets/cover.dart';
+import '../widgets/playlist_row.dart';
 import '../widgets/profile_button.dart';
+import '../widgets/station_widgets.dart';
 import '../widgets/track_tile.dart';
 import 'downloads_screen.dart';
 import 'smart_playlist_screens.dart';
@@ -21,7 +30,8 @@ import 'track_list_screen.dart';
 /// Die Namen der Filter-Chips in der Reihenfolge, in der sie erscheinen.
 /// Dieselben Namen stehen im Merkzettel (`library.filter`, `library.sort.<chip>`,
 /// `library.view.<chip>`), deshalb dürfen sie nicht umbenannt werden.
-const _kChips = ['playlists', 'albums', 'artists', 'downloaded', 'favorites', 'smart'];
+/// Der Chip `stations` erscheint nur, wenn der Server Radiosender hat.
+const _kChips = ['playlists', 'albums', 'artists', 'downloaded', 'favorites', 'smart', 'stations'];
 
 /// Ergebnis eines einzelnen Ladeschritts: Daten ODER Fehler.
 ///
@@ -39,11 +49,31 @@ class _Part<T> {
 /// Alle Teile der Übersicht (ohne Chip). Teile, die offline nicht gehen,
 /// sind `null` und werden gar nicht erst gezeigt (kein Fehler).
 class _Overview {
-  const _Overview({this.smartLists, this.playlists, required this.albums});
+  const _Overview({this.smartLists, this.playlists, required this.albums, this.folders = const []});
 
   final _Part<List<smart.SmartPlaylist>>? smartLists;
   final _Part<List<Playlist>>? playlists;
   final _Part<List<Album>> albums;
+
+  /// Playlist-Ordner (lokal). Fehler beim Lesen = einfach keine Ordner.
+  final List<organize.PlaylistFolder> folders;
+}
+
+/// Daten des Playlists-Chips: Playlists vom Server plus lokale Ordner.
+class _PlaylistData {
+  const _PlaylistData(this.playlists, this.folders);
+
+  final List<Playlist> playlists;
+  final List<organize.PlaylistFolder> folders;
+}
+
+/// Ordner sind lokal; schlägt das Lesen fehl, zeigt die Liste eben keine.
+Future<List<organize.PlaylistFolder>> _foldersOrEmpty() async {
+  try {
+    return await organize.listPlaylistFolders();
+  } catch (_) {
+    return const [];
+  }
 }
 
 /// Bibliothek-Tab.
@@ -87,11 +117,40 @@ class _LibraryScreenState extends State<LibraryScreen> {
     // Wechselt der Netzstatus, passen sich die Inhalte an (offline gibt es
     // z. B. keine Server-Playlists).
     _app.offline.addListener(_reload);
+    // Angepinntes steht oben: Ändert es sich, nur neu zeichnen (die Daten
+    // selbst bleiben dieselben, kein Neuladen nötig).
+    _app.pins.addListener(_onPins);
+    // Radiosender: erst aus dem Zwischenspeicher, dann vom Server.
+    _app.stations.addListener(_onStations);
+    _app.stations.load().then((_) {
+      _stationsLoaded = true;
+      _onStations();
+    });
+  }
+
+  /// Erst nach dem ersten Laden steht fest, ob es Sender gibt.
+  bool _stationsLoaded = false;
+
+  void _onStations() {
+    if (!mounted) return;
+    // Der gewählte Bereich ist verschwunden (letzter Sender gelöscht oder
+    // anderer Server) -> zurück zur Übersicht statt leerer Seite.
+    if (_filter == 'stations' && _stationsLoaded && !_app.stations.visible) {
+      _setFilter(null);
+    } else {
+      setState(() {});
+    }
+  }
+
+  void _onPins() {
+    if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
     _app.offline.removeListener(_reload);
+    _app.pins.removeListener(_onPins);
+    _app.stations.removeListener(_onStations);
     _queryController.dispose();
     super.dispose();
   }
@@ -150,7 +209,10 @@ class _LibraryScreenState extends State<LibraryScreen> {
       case 'artists':
         return _syncedLocal(local.localArtists);
       case 'playlists':
-        return _app.offline.value ? Future.value(null) : rust.playlists();
+        if (_app.offline.value) return Future.value(null);
+        return Future.wait([rust.playlists(), _foldersOrEmpty()]).then(
+          (r) => _PlaylistData(r[0] as List<Playlist>, r[1] as List<organize.PlaylistFolder>),
+        );
       case 'favorites':
         return _app.offline.value ? Future.value(null) : rust.starred();
       default:
@@ -190,12 +252,23 @@ class _LibraryScreenState extends State<LibraryScreen> {
     final smartF = offline ? null : _try(smart.listSmartPlaylists());
     final playlistsF = offline ? null : _try(rust.playlists());
     final albumsF = _try(_syncedLocal(() => local.localAlbums(sort: local.AlbumSort.addedNewest)));
-    return _Overview(smartLists: await smartF, playlists: await playlistsF, albums: await albumsF);
+    final foldersF = offline ? Future.value(const <organize.PlaylistFolder>[]) : _foldersOrEmpty();
+    return _Overview(
+      smartLists: await smartF,
+      playlists: await playlistsF,
+      albums: await albumsF,
+      folders: await foldersF,
+    );
   }
 
   /// Nach unten ziehen: Alben/Künstler bekommen frische Daten vom Server
   /// (nur online), alles andere lädt seine Liste neu.
   Future<void> _refresh() async {
+    // Senderliste und Hörzeiten gehören zur Übersicht und zu ihrem Chip.
+    if (_filter == null || _filter == 'stations') {
+      await _app.stations.refresh();
+      await _app.stations.loadListenTimes();
+    }
     final canSync = _filter == null || _filter == 'albums' || _filter == 'artists';
     if (canSync && !_app.offline.value) {
       try {
@@ -224,6 +297,11 @@ class _LibraryScreenState extends State<LibraryScreen> {
       builder: (_) => const _NameDialog(),
     );
     if (name == null || name.isEmpty) return;
+    // Plex kann keine leere Playlist anlegen: ehrlich sagen statt scheitern.
+    if (!edits.serverCapabilities().emptyPlaylists) {
+      if (mounted) showToast(context, l.emptyPlaylistPlex);
+      return;
+    }
     try {
       await rust.createPlaylist(name: name, songIds: []);
       if (!mounted) return;
@@ -233,6 +311,32 @@ class _LibraryScreenState extends State<LibraryScreen> {
     } catch (e) {
       if (mounted) showToast(context, '$e');
     }
+  }
+
+  /// Der "+"-Knopf. Wer Sender anlegen darf, wählt zuerst, was es sein soll.
+  /// WARUM hier? Ohne Sender ist der Bereich ausgeblendet – der erste Sender
+  /// braucht einen Weg, der immer da ist.
+  void _add(L l) {
+    if (!_app.stations.canEdit) {
+      _newPlaylist();
+      return;
+    }
+    showSimpleMenu(
+      context,
+      title: l.library,
+      entries: [
+        TrackMenuExtra(
+          icon: Icons.playlist_add,
+          label: l.stationNewPlaylistChoice,
+          onTap: _newPlaylist,
+        ),
+        TrackMenuExtra(
+          icon: Icons.radio,
+          label: l.stationNew,
+          onTap: () => showStationDialog(context),
+        ),
+      ],
+    );
   }
 
   void _push(Widget page) => Navigator.of(context).push(MaterialPageRoute(builder: (_) => page));
@@ -245,13 +349,84 @@ class _LibraryScreenState extends State<LibraryScreen> {
     TrackListScreen(title: p.name, load: () => smart.evaluateSmartPlaylist(id: p.id)),
   );
 
-  void _openPlaylist(Playlist p) => _push(
-    TrackListScreen(
-      title: p.name,
-      pinPlaylistId: p.id,
-      load: () async => (await rust.playlistDetail(id: p.id)).tracks,
-    ),
+  /// Playlist öffnen; danach neu laden (Anzahl, Name oder die Playlist
+  /// selbst können sich beim Bearbeiten geändert haben).
+  void _openPlaylist(Playlist p) => openPlaylist(context, p, onChanged: _reload);
+
+  void _openFolder(organize.PlaylistFolder f, List<Playlist> all) => Navigator.of(context)
+      .push(MaterialPageRoute(builder: (_) => FolderScreen(folderId: f.id, playlists: all)))
+      .then((_) => _reload());
+
+  Future<void> _newFolder() async {
+    if (await createFolderFlow(context)) _reload();
+  }
+
+  /// Öffnet einen angepinnten Eintrag. Name und Cover kommen aus dem Pin,
+  /// der Rest lädt die jeweilige Seite selbst.
+  void _openPin(L l, organize.LibraryPin pin) {
+    final offline = _app.offline.value;
+    switch (pin.kind) {
+      case organize.PinKind.album:
+        openAlbum(context, pin.id);
+      case organize.PinKind.artist:
+        openArtist(context, pin.id);
+      case organize.PinKind.smart:
+        if (offline) {
+          showToast(context, l.offlineNotAvailable);
+          return;
+        }
+        _push(TrackListScreen(title: pin.name, load: () => smart.evaluateSmartPlaylist(id: pin.id)));
+      case organize.PinKind.playlist:
+        if (offline) {
+          showToast(context, l.offlineNotAvailable);
+          return;
+        }
+        // `readOnly: false` ist nur der Startwert: Die Seite lädt den
+        // echten Stand vom Server, bevor Bearbeiten-Knöpfe erscheinen.
+        _openPlaylist(Playlist(id: pin.id, name: pin.name, coverArtId: pin.coverArtId, readOnly: false));
+    }
+  }
+
+  /// Menü eines angepinnten Eintrags: lösen oder Reihenfolge ändern.
+  void _pinMenu(L l, organize.LibraryPin pin) => showSimpleMenu(
+    context,
+    title: pin.name,
+    coverId: pin.coverArtId,
+    entries: [
+      TrackMenuExtra(
+        icon: Icons.push_pin_outlined,
+        label: l.unpin,
+        onTap: () => _app.pins.toggle(pin.kind, pin.id, pin.name).catchError((_) => false),
+      ),
+      TrackMenuExtra(
+        icon: Icons.swap_vert,
+        label: l.reorderPins,
+        onTap: () => _push(const _PinOrderScreen()),
+      ),
+    ],
   );
+
+  /// Menü einer Smart-Playlist-Zeile (nur Anpinnen; Bearbeiten geht über
+  /// die Smart-Liste).
+  void _smartMenu(L l, smart.SmartPlaylist p) {
+    final pinned = _app.pins.isPinned(organize.PinKind.smart, p.id);
+    showSimpleMenu(
+      context,
+      title: p.name,
+      entries: [
+        TrackMenuExtra(
+          icon: pinned ? Icons.push_pin : Icons.push_pin_outlined,
+          label: pinned ? l.unpin : l.pin,
+          onTap: () => runSwipeAction(
+            context,
+            SwipeAction.togglePin,
+            tracks: () async => const <Track>[],
+            pin: (kind: organize.PinKind.smart, id: p.id, name: p.name, coverArtId: null),
+          ),
+        ),
+      ],
+    );
+  }
 
   // ---------------------------------------------------------------------
   // Hilfen für die Anzeige
@@ -266,6 +441,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
     'artists' => l.artists,
     'downloaded' => l.libChipDownloaded,
     'favorites' => l.favorites,
+    'stations' => l.stationsTitle,
     _ => l.libChipSmart,
   };
 
@@ -352,7 +528,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
               tooltip: l.libNewPlaylistTooltip,
               icon: const Icon(Icons.add),
               // Eine Playlist anlegen geht nur auf dem Server.
-              onPressed: offline ? null : _newPlaylist,
+              onPressed: offline ? null : () => _add(l),
             ),
           ),
         ],
@@ -415,7 +591,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
               ),
             ),
           for (final chip in _kChips)
-            Padding(
+            if (chip != 'stations' || _app.stations.visible) Padding(
               padding: const EdgeInsets.symmetric(horizontal: 4),
               child: Center(
                 child: FilterChip(
@@ -477,6 +653,13 @@ class _LibraryScreenState extends State<LibraryScreen> {
             ),
           ),
           const Spacer(),
+          // Ordner gibt es nur für Playlists (lokal in der App gespeichert).
+          if (chip == 'playlists')
+            TextButton.icon(
+              icon: const Icon(Icons.create_new_folder_outlined, size: 20),
+              label: Text(l.newFolder),
+              onPressed: _newFolder,
+            ),
           // Raster/Liste ergibt nur bei Alben Sinn (Cover als Hauptsache).
           if (chip == 'albums')
             IconButton(
@@ -496,6 +679,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
     final filter = _filter;
     if (filter == 'smart') return const SmartPlaylistList();
     if (filter == 'downloaded') return _buildDownloaded(l);
+    // Sender liegen im StationStore, nicht im Future der übrigen Chips.
+    if (filter == 'stations') return _buildStations(l);
 
     return ValueListenableBuilder<bool>(
       valueListenable: _app.offline,
@@ -527,7 +712,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
               null => _buildOverview(l, data as _Overview, offline),
               'albums' => _buildAlbums(l, data as List<Album>, offline),
               'artists' => _buildArtists(l, data as List<Artist>, offline),
-              'playlists' => _buildPlaylists(l, data as List<Playlist>),
+              'playlists' => _buildPlaylists(l, data as _PlaylistData),
               _ => _buildFavorites(l, data as Starred),
             };
           },
@@ -592,18 +777,118 @@ class _LibraryScreenState extends State<LibraryScreen> {
     ),
     title: p.name,
     onTap: () => _openSmart(p),
+    onLongPress: () => _smartMenu(L.of(context), p),
   );
 
-  Widget _playlistTile(L l, Playlist p) => _CollectionTile(
-    leading: Cover(coverId: p.coverArtId, size: 48),
-    title: p.name,
-    subtitle: l.libSongCount(p.songCount ?? 0),
-    onTap: () => _openPlaylist(p),
+  Widget _playlistTile(L l, Playlist p) => PlaylistRow(key: ValueKey(p.id), playlist: p, onChanged: _reload);
+
+  /// Zeile eines angepinnten Eintrags. Die Form des Bildes verrät die Art
+  /// (rund = Künstler, Symbol = Smart-Playlist, eckig = Album/Playlist).
+  Widget _pinTile(L l, organize.LibraryPin pin) {
+    final theme = Theme.of(context);
+    final Widget leading = switch (pin.kind) {
+      organize.PinKind.artist => ClipOval(child: Cover(coverId: pin.coverArtId, size: 48, radius: 0)),
+      organize.PinKind.smart => _IconBox(
+        icon: Icons.auto_awesome,
+        background: theme.colorScheme.surfaceContainerHighest,
+        foreground: theme.colorScheme.primary,
+      ),
+      _ => Cover(coverId: pin.coverArtId, size: 48),
+    };
+    final kindName = switch (pin.kind) {
+      organize.PinKind.playlist => l.playlistActions,
+      organize.PinKind.smart => l.libChipSmart,
+      organize.PinKind.album => l.pinKindAlbum,
+      organize.PinKind.artist => l.pinKindArtist,
+    };
+    return _CollectionTile(
+      leading: leading,
+      title: pin.name,
+      subtitle: kindName,
+      pinned: true,
+      onTap: () => _openPin(l, pin),
+      onLongPress: () => _pinMenu(l, pin),
+    );
+  }
+
+  /// Abschnitt „Angepinnt“ ganz oben, mit Knopf zum Umsortieren.
+  List<Widget> _pinnedSection(L l) {
+    final pins = [for (final p in _app.pins.pins) if (_matches(p.name)) p];
+    if (pins.isEmpty) return const [];
+    return [
+      SliverToBoxAdapter(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 4, 0),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  l.pinned,
+                  style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold),
+                ),
+              ),
+              if (_app.pins.pins.length > 1)
+                IconButton(
+                  tooltip: l.reorderPins,
+                  icon: const Icon(Icons.swap_vert),
+                  onPressed: () => _push(const _PinOrderScreen()),
+                ),
+            ],
+          ),
+        ),
+      ),
+      _fixedList(pins.length, (i) => _pinTile(l, pins[i])),
+    ];
+  }
+
+  /// Playlists samt Ordnern: erst die Ordner, dann die Playlists, die in
+  /// keinem Ordner liegen (angepinnte zuerst).
+  List<Widget> _playlistSlivers(L l, List<Playlist> all, List<organize.PlaylistFolder> folders) {
+    final inFolder = {for (final f in folders) ...f.playlistIds};
+    final shownFolders = [for (final f in folders) if (_matches(f.name)) f];
+    final loose = pinnedFirst(
+      [for (final p in all) if (!inFolder.contains(p.id) && _matches(p.name)) p],
+      (p) => _app.pins.isPinned(organize.PinKind.playlist, p.id),
+    );
+    return [
+      if (shownFolders.isNotEmpty)
+        _fixedList(
+          shownFolders.length,
+          (i) => FolderRow(
+            key: ValueKey('folder:${shownFolders[i].id}'),
+            folder: shownFolders[i],
+            onTap: () => _openFolder(shownFolders[i], all),
+            onChanged: _reload,
+          ),
+        ),
+      if (loose.isNotEmpty) _fixedList(loose.length, (i) => _playlistTile(l, loose[i])),
+    ];
+  }
+
+  /// Zum Filterfeld passende Radiosender.
+  List<Station> get _matchingStations => [
+    for (final s in _app.stations.stations) if (_matches(s.name)) s,
+  ];
+
+  Widget _stationList(List<Station> stations) => _fixedList(
+    stations.length,
+    (i) => StationRow(key: ValueKey('station:${stations[i].id}'), station: stations[i]),
   );
 
-  /// Übersicht ohne Chip: Lieblingssongs, Smart, Playlists, Alben.
+  /// Chip "Radiosender". Offline bleiben die Sender sichtbar, aber ausgegraut.
+  Widget _buildStations(L l) {
+    if (!_app.stations.visible) return _buildLoading(l);
+    final stations = _matchingStations;
+    if (stations.isEmpty) {
+      return _emptyScroll(EmptyHint(icon: Icons.search_off, text: l.libNoMatches));
+    }
+    return _scroll([_stationList(stations)]);
+  }
+
+  /// Übersicht ohne Chip: Angepinnt, Lieblingssongs, Smart, Playlists,
+  /// Radiosender, Alben.
   Widget _buildOverview(L l, _Overview o, bool offline) {
-    final slivers = <Widget>[];
+    final slivers = <Widget>[..._pinnedSection(l)];
 
     if (!offline && _matches(l.likedSongs)) slivers.add(_likedTile(l));
 
@@ -621,14 +906,22 @@ class _LibraryScreenState extends State<LibraryScreen> {
 
     final plPart = o.playlists;
     if (plPart != null) {
-      final items = [for (final p in plPart.data ?? <Playlist>[]) if (_matches(p.name)) p];
       if (plPart.error != null) {
         slivers.add(_sectionHeader(l.playlists));
         slivers.add(_inlineError(plPart.error!));
-      } else if (items.isNotEmpty) {
-        slivers.add(_sectionHeader(l.playlists));
-        slivers.add(_fixedList(items.length, (i) => _playlistTile(l, items[i])));
+      } else {
+        final playlistSlivers = _playlistSlivers(l, plPart.data ?? const [], o.folders);
+        if (playlistSlivers.isNotEmpty) {
+          slivers.add(_sectionHeader(l.playlists));
+          slivers.addAll(playlistSlivers);
+        }
       }
+    }
+
+    final stations = _app.stations.visible ? _matchingStations : const <Station>[];
+    if (stations.isNotEmpty) {
+      slivers.add(_sectionHeader(l.stationsTitle));
+      slivers.add(_stationList(stations));
     }
 
     final albumPart = o.albums;
@@ -659,7 +952,10 @@ class _LibraryScreenState extends State<LibraryScreen> {
   );
 
   Widget _buildAlbums(L l, List<Album> all, bool offline) {
-    final albums = [for (final a in all) if (_matches(a.name)) a];
+    final albums = pinnedFirst(
+      [for (final a in all) if (_matches(a.name)) a],
+      (a) => _app.pins.isPinned(organize.PinKind.album, a.id),
+    );
     if (albums.isEmpty) {
       return _emptyScroll(
         _noMatchOr(
@@ -714,8 +1010,11 @@ class _LibraryScreenState extends State<LibraryScreen> {
   }
 
   Widget _buildArtists(L l, List<Artist> all, bool offline) {
-    final artists = [for (final a in all) if (_matches(a.name)) a]
-      ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    final artists = pinnedFirst(
+      [for (final a in all) if (_matches(a.name)) a]
+        ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase())),
+      (a) => _app.pins.isPinned(organize.PinKind.artist, a.id),
+    );
     if (artists.isEmpty) {
       return _emptyScroll(
         _noMatchOr(
@@ -740,10 +1039,10 @@ class _LibraryScreenState extends State<LibraryScreen> {
     ]);
   }
 
-  Widget _buildPlaylists(L l, List<Playlist> all) {
-    final items = [for (final p in all) if (_matches(p.name)) p]
-      ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
-    if (items.isEmpty) {
+  Widget _buildPlaylists(L l, _PlaylistData data) {
+    final all = [...data.playlists]..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    final slivers = _playlistSlivers(l, all, data.folders);
+    if (slivers.isEmpty) {
       return _emptyScroll(
         _noMatchOr(
           l,
@@ -760,7 +1059,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
         ),
       );
     }
-    return _scroll([_fixedList(items.length, (i) => _playlistTile(l, items[i]))]);
+    return _scroll(slivers);
   }
 
   Widget _buildFavorites(L l, Starred s) {
@@ -869,18 +1168,25 @@ class _CollectionTile extends StatelessWidget {
     required this.title,
     required this.onTap,
     this.subtitle,
+    this.onLongPress,
+    this.pinned = false,
   });
 
   final Widget leading;
   final String title;
   final String? subtitle;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
+
+  /// Zeigt eine Stecknadel vor der zweiten Zeile.
+  final bool pinned;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return InkWell(
       onTap: onTap,
+      onLongPress: onLongPress,
       child: SizedBox(
         height: kCollectionRowHeight,
         child: Padding(
@@ -902,11 +1208,22 @@ class _CollectionTile extends StatelessWidget {
                     ),
                     if (subtitle != null) ...[
                       const SizedBox(height: 2),
-                      Text(
-                        subtitle!,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.bodyMedium?.copyWith(color: theme.hintColor),
+                      Row(
+                        children: [
+                          if (pinned)
+                            Padding(
+                              padding: const EdgeInsets.only(right: 4),
+                              child: Icon(Icons.push_pin, size: 13, color: theme.colorScheme.primary),
+                            ),
+                          Expanded(
+                            child: Text(
+                              subtitle!,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.bodyMedium?.copyWith(color: theme.hintColor),
+                            ),
+                          ),
+                        ],
                       ),
                     ],
                   ],
@@ -915,6 +1232,54 @@ class _CollectionTile extends StatelessWidget {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// Reihenfolge der angepinnten Einträge ändern (per Ziehen).
+///
+/// Die Anzeige springt sofort um; gespeichert wird in der App-Datenbank
+/// (Tabelle `library_pins`).
+class _PinOrderScreen extends StatelessWidget {
+  const _PinOrderScreen();
+
+  @override
+  Widget build(BuildContext context) {
+    final l = L.of(context);
+    final pins = AppState.instance.pins;
+    return Scaffold(
+      appBar: AppBar(title: Text(l.reorderPins)),
+      body: ListenableBuilder(
+        listenable: pins,
+        builder: (context, _) {
+          final list = pins.pins;
+          return ReorderableListView.builder(
+            itemCount: list.length,
+            // Eigene Griffe rechts (48 px); langes Drücken irgendwo geht auch.
+            buildDefaultDragHandles: false,
+            onReorder: (from, to) {
+              final next = [...list];
+              final item = next.removeAt(from);
+              next.insert(to > from ? to - 1 : to, item);
+              pins.reorder(next).catchError((_) {});
+            },
+            itemBuilder: (context, i) {
+              final p = list[i];
+              return ListTile(
+                key: ValueKey('${p.kind.name}:${p.id}'),
+                leading: p.kind == organize.PinKind.artist
+                    ? ClipOval(child: Cover(coverId: p.coverArtId, size: 40, radius: 0))
+                    : Cover(coverId: p.coverArtId, size: 40),
+                title: Text(p.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+                trailing: ReorderableDragStartListener(
+                  index: i,
+                  child: const SizedBox(width: 48, height: 48, child: Icon(Icons.drag_handle)),
+                ),
+              );
+            },
+          );
+        },
       ),
     );
   }

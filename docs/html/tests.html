@@ -1,0 +1,53 @@
+﻿<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nocturne · Tests</title>
+<style>
+:root{color-scheme:light dark;--bg:#fff;--fg:#1b1b1f;--mut:#666;--line:#ddd;--acc:#6b4bd6}
+@media(prefers-color-scheme:dark){:root{--bg:#111114;--fg:#e8e8ee;--mut:#9a9aa6;--line:#2c2c34;--acc:#a58bff}}
+body{background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,sans-serif;max-width:900px;margin:0 auto;padding:16px}
+nav{padding-bottom:8px;border-bottom:1px solid var(--line);margin-bottom:12px}a{color:var(--acc)}
+.entry{border:1px solid var(--line);border-radius:8px;padding:8px 14px;margin:12px 0}
+.entry h3{margin:.2em 0}time{color:var(--mut);font-size:12px}dt{font-weight:600;margin-top:6px}dd{margin-left:0}
+input{width:100%;padding:8px;margin:8px 0;box-sizing:border-box}
+</style>
+</head>
+<body>
+<nav><a href="index.html">Einstieg</a> · <a href="brain.html">Brain (Kerngedächtnis)</a> · <a href="journal.html">Journal</a> · <a href="prompts.html">Prompts</a> · <a href="decisions.html">Entscheidungen</a> · <a href="problems.html">Probleme</a> · <a href="architecture.html">Architektur</a> · <a href="tests.html">Tests</a> · <a href="reviews.html">Reviews</a></nav>
+<h1>Tests</h1>
+<input id="q" placeholder="Filtern ..." oninput="for(const e of document.querySelectorAll('.entry'))e.hidden=!e.textContent.toLowerCase().includes(this.value.toLowerCase())">
+<article id="T-0001" class="entry tests" data-type="tests" data-status="bestanden" data-time="2026-12-07T16:19:42+02:00" data-refs="J-0006">
+  <h3>T-0001 · Gesamtlauf run-all nach allen Roadmap-Gruppen</h3>
+  <time datetime="2026-12-07T16:19:42+02:00">2026-12-07 16:19:42+02:00</time>
+  <dl><dt>Befehl</dt><dd>scripts/test/run-all.ps1 (Leitung, 07.12.2026)</dd><dt>Ergebnis</dt><dd>cargo test 187 bestanden, 3 ignoriert (Live); flutter analyze ohne Befund; flutter test 69; Kotlin BUILD SUCCESSFUL.</dd><dt>Nicht getestet</dt><dd>Neue Funktionen im Emulator/auf Gerät; echte Server-Schreibzugriffe; Emby; Klang.</dd><dt>Aussagekraft</dt><dd>Eingeschränkt: Serverantworten sind nachgebaut; Gegenproben (absichtlich eingebaute Fehler) wurden nicht durchgeführt; Kotlin-Aufgaben teils UP-TO-DATE.</dd></dl>
+</article>
+<article id="T-0002" class="entry tests" data-type="tests" data-status="eingeschraenkt" data-time="2026-12-07T20:29:32+02:00" data-refs="J-0008">
+  <h3>T-0002 · Emulator-Test der neuen Funktionen (APK 07.12. 16:46, vor R-002-Korrekturen)</h3>
+  <time datetime="2026-12-07T20:29:32+02:00">2026-12-07 20:29:32+02:00</time>
+  <dl><dt>Ergebnis</dt><dd>ok: Backup/Restore, Jahresrückblick, Statistik, Sterne/Favorit/Pin/Ordner, Playlist-Bearbeitung (am Server bestätigt), Titel-Radio, Autoplay, Graph, Shuffle, Offline-Download, Startseite. Kein Crash/Panic/underrun.</dd><dt>Nicht getestet</dt><dd>Radiosender (Demo hat keine, Konto kein Admin), Offline-Songtexte (kein Titel mit Text), Tagesjob, kaputte Backup-Datei, Mehrfachauswahl nur „Zur Playlist“, Geräte-Sync, andere Servertypen, echtes Gerät.</dd><dt>Funde</dt><dd>F1 Profil-Statistik veraltet, F2 Startseite nach Testdaten-Entfernen veraltet, F3 Position nach force-stop während Wiedergabe 0:00 (ohne Timer gewollt) / Mini-Player 0 %, F4 einmalige ANR beim ersten Start (Emulator überlastet, beobachten), F5 Graph-Beschriftung.</dd><dt>Urteil</dt><dd>eingeschränkt vertrauenswürdig.</dd></dl>
+</article>
+<article id="T-0003" class="entry tests" data-type="tests" data-status="bestanden" data-time="2026-12-07T21:23:18+02:00" data-refs="PR-0001">
+  <h3>T-0003 · Startzeit Debug gegen Release (Emulator, am start -W, 6 Kaltstarts)</h3>
+  <time datetime="2026-12-07T21:23:18+02:00">2026-12-07 21:23:18+02:00</time>
+  <dl><dt>Debug (ms)</dt><dd>11629 10069 9525 8369 9082 8109 (Median ca. 9300)</dd><dt>Release (ms)</dt><dd>4181 2776 3751 2695 3030 2627 (Median ca. 2900)</dd><dt>Release-Prüfung</dt><dd>Startseite, Wiedergabe ok, kein Fehler im Log, zipalign 16 KB ok, 54 MB. Geräte-Sync erstmals real gesehen: Angebot mit Stand eines anderen Clients (DSub) auf dem Demo-Server.</dd><dt>Aussagekraft</dt><dd>Emulator, nicht echtes Gerät; TotalTime misst das erste Fenster, nicht den Inhalt.</dd></dl>
+</article>
+<article id="T-0004" class="entry tests" data-type="tests" data-status="bestanden" data-time="2026-12-07T21:35:08+02:00" data-refs="T-0003">
+  <h3>T-0004 · Startzeit nach Startbeschleunigung (Release, Emulator)</h3>
+  <time datetime="2026-12-07T21:35:08+02:00">2026-12-07 21:35:08+02:00</time>
+  <dl><dt>am start -W (ms)</dt><dd>6149 (erster Lauf, Ausreisser) 2719 2836 2455 2486 2334; Median der letzten fuenf ca. 2490 (vorher ca. 2900)</dd><dt>NOCTURNE_STARTUP</dt><dd>rust 21-178, core 1003-1488, prefs 25-71, firstFrame 1235-1754 ms</dd><dt>Befund</dt><dd>core (initCore inkl. Warten auf Keystore-Schluessel) ist der groesste Anteil. Ursache darin UNVERIFIZIERT.</dd><dt>Sonst</dt><dd>flutter analyze ok, flutter test 78, kein Fehler im Log, zipalign ok.</dd></dl>
+</article>
+<article id="T-0005" class="entry tests" data-type="tests" data-status="eingeschraenkt" data-time="2026-12-07T22:17:32+02:00" data-refs="P-003,T-0004">
+  <h3>T-0005 · Kernstart genauer gemessen; Schlussstand Release-APK 07.12. 22:15</h3>
+  <time datetime="2026-12-07T22:17:32+02:00">2026-12-07 22:17:32+02:00</time>
+  <dl><dt>Teilschritte</dt><dd>Rust-Kern (initCore) 2-58 ms; KeyStore 62-201 ms; Antwort mit dem Schluessel wartet 0,7-1,6 s, weil der Haupt-Thread belegt ist (Choreographer: 40-76 Frames ausgelassen). Womit: UNVERIFIZIERT (Verdacht: Grafik-Start im Emulator, Start des Wiedergabedienstes).</dd><dt>Aenderung</dt><dd>Schluessel wird in MainActivity.onCreate vorab auf eigenem Thread geholt. Kein messbarer Gewinn.</dd><dt>Schlussmessung am start -W</dt><dd>3403 4181 3096 2767 2317 2388 ms (streut stark).</dd><dt>Sonst</dt><dd>run-all bestanden (Rust 194, Dart 78), zipalign ok, kein Fehler im Log.</dd><dt>Korrektur</dt><dd>P-003 nannte den Rust-Kern als Bremse; das ist widerlegt.</dd></dl>
+</article>
+<!-- ENTRIES-END -->
+</body>
+</html>
+
+
+
+
+

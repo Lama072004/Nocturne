@@ -2,7 +2,11 @@ import 'package:flutter/foundation.dart';
 
 import 'downloads/download_controller.dart';
 import 'library/favorites.dart';
+import 'library/pins.dart';
+import 'library/ratings.dart';
+import 'library/stations.dart';
 import 'player/player_controller.dart';
+import 'src/rust/api/edits.dart' as edits;
 import 'src/rust/api/library.dart' as rust;
 import 'src/rust/api/settings.dart';
 
@@ -26,8 +30,42 @@ class AppState {
   late final ValueNotifier<bool> loggedIn = ValueNotifier(rust.isLoggedIn());
 
   final PlayerController player = PlayerController();
-  final FavoriteStore favorites = FavoriteStore();
+
+  /// Favoriten und Bewertungen fragen vor dem Senden, ob sicher kein Netz da
+  /// ist: Dann merkt Rust sofort vor, statt erst einen Fehlversuch zu machen.
+  late final FavoriteStore favorites = FavoriteStore(isOffline: _noNetwork);
+  late final RatingStore ratings = RatingStore(isOffline: _noNetwork);
+
+  /// Angepinnte Playlists, Alben und Künstler (lokal gespeichert).
+  final PinStore pins = PinStore();
+
+  /// Radiosender des Servers samt Hörzeit.
+  late final StationStore stations = StationStore(player: player);
   final DownloadController downloads = DownloadController();
+
+  /// Ehrliche Netzfrage für das Vormerken. NICHT [offline]: Das ist auch bei
+  /// „nur Downloads auf Mobilfunk“ gesetzt, und dann geht Senden sehr wohl.
+  bool _noNetwork() => network.value == rust.NetworkKind.none;
+
+  /// Reicht offline gesetzte Favoriten/Bewertungen nach und legt, was noch
+  /// wartet, wieder über die Anzeige. Wird beim Start und beim Wieder-
+  /// verbinden aufgerufen (kein Timer – Akku).
+  Future<void> syncPendingEdits() async {
+    try {
+      if (!_noNetwork()) await edits.flushPendingEdits();
+      final pending = await edits.pendingEdits();
+      favorites.applyPending(pending);
+      ratings.applyPending(pending);
+    } catch (_) {
+      // Nicht angemeldet oder Datenbank zu: beim nächsten Anlass erneut.
+    }
+  }
+
+  /// „Verlauf geändert“: wird hochgezählt, wenn der Hörverlauf als Ganzes
+  /// ersetzt oder bereinigt wurde (Testdaten, Wiederherstellen). Die
+  /// Startseite lädt dann ihre Verlaufs-Reihen neu. Ein Signal statt eines
+  /// Timers (Akku).
+  final ValueNotifier<int> historyChanged = ValueNotifier(0);
 
   /// Aktuelle Netzart (wird in `main.dart` vom System-Ereignis gesetzt).
   final ValueNotifier<rust.NetworkKind> network = ValueNotifier(
@@ -85,6 +123,13 @@ extension AppSettingsCopy on AppSettings {
     bool? autoSyncPlaylists,
     bool? autoSyncSmart,
     SwipeConfig? swipes,
+    bool? autoplay,
+    int? autoplayCount,
+    bool? autoplayAlbums,
+    AutoplayStrategy? autoplayStrategy,
+    bool? autoplayAllowDuplicates,
+    bool? autoplayOnlySimilar,
+    bool? playQueueSync,
   }) => AppSettings(
     theme: theme ?? this.theme,
     systemDarkVariant: systemDarkVariant ?? this.systemDarkVariant,
@@ -102,6 +147,14 @@ extension AppSettingsCopy on AppSettings {
     autoSyncPlaylists: autoSyncPlaylists ?? this.autoSyncPlaylists,
     autoSyncSmart: autoSyncSmart ?? this.autoSyncSmart,
     swipes: swipes ?? this.swipes,
+    autoplay: autoplay ?? this.autoplay,
+    autoplayCount: autoplayCount ?? this.autoplayCount,
+    autoplayAlbums: autoplayAlbums ?? this.autoplayAlbums,
+    autoplayStrategy: autoplayStrategy ?? this.autoplayStrategy,
+    autoplayAllowDuplicates:
+        autoplayAllowDuplicates ?? this.autoplayAllowDuplicates,
+    autoplayOnlySimilar: autoplayOnlySimilar ?? this.autoplayOnlySimilar,
+    playQueueSync: playQueueSync ?? this.playQueueSync,
   );
 }
 

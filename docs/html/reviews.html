@@ -1,0 +1,35 @@
+﻿<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nocturne · Reviews</title>
+<style>
+:root{color-scheme:light dark;--bg:#fff;--fg:#1b1b1f;--mut:#666;--line:#ddd;--acc:#6b4bd6}
+@media(prefers-color-scheme:dark){:root{--bg:#111114;--fg:#e8e8ee;--mut:#9a9aa6;--line:#2c2c34;--acc:#a58bff}}
+body{background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,sans-serif;max-width:900px;margin:0 auto;padding:16px}
+nav{padding-bottom:8px;border-bottom:1px solid var(--line);margin-bottom:12px}a{color:var(--acc)}
+.entry{border:1px solid var(--line);border-radius:8px;padding:8px 14px;margin:12px 0}
+.entry h3{margin:.2em 0}time{color:var(--mut);font-size:12px}dt{font-weight:600;margin-top:6px}dd{margin-left:0}
+input{width:100%;padding:8px;margin:8px 0;box-sizing:border-box}
+</style>
+</head>
+<body>
+<nav><a href="index.html">Einstieg</a> · <a href="brain.html">Brain (Kerngedächtnis)</a> · <a href="journal.html">Journal</a> · <a href="prompts.html">Prompts</a> · <a href="decisions.html">Entscheidungen</a> · <a href="problems.html">Probleme</a> · <a href="architecture.html">Architektur</a> · <a href="tests.html">Tests</a> · <a href="reviews.html">Reviews</a></nav>
+<h1>Reviews</h1>
+<input id="q" placeholder="Filtern ..." oninput="for(const e of document.querySelectorAll('.entry'))e.hidden=!e.textContent.toLowerCase().includes(this.value.toLowerCase())">
+<article id="R-001" class="entry reviews" data-type="reviews" data-status="offen" data-time="2026-12-06T22:06:42+02:00" data-refs="D-002">
+  <h3>R-001 · Review Jahresr&#252;ckblick: Migration, Z&#228;hlregel, Zeitrechnung, FileProvider</h3>
+  <time datetime="2026-12-06T22:06:42+02:00">2026-12-06 22:06:42+02:00</time>
+  <p><b>Rolle:</b> reviewer (Opus), nur gelesen. <b>Kritisch/hoch:</b> keine.</p><ul><li><b>mittel:</b> stats.rs:34 + db.rs:246-252: Rust entscheidet allein über duration_secs aus Server-Metadaten; fehlt sie, zählt ein 3-Min-Titel nicht mehr für Scrobbling/Statistik (Rückschritt).</li><li>niedrig: ms→s Abschneiden an der Halbe-Länge-Grenze; played_at = Zeitpunkt der Meldung statt Titelende (Stichtag 15.12.); artists_before/has_listening_between ignorieren die 30-s-Regel; year als i32 bei kaputten Tags bricht wrapped_plays ab; MainActivity.kt:131 Future ohne Antwort bei veraltetem Kanal.</li><li>ohne Befund: Migration v2→v3 transaktional und wiederholbar, keine Doppelzählung, Zeitgrenzen/Schaltjahr/Gleichstände, FileProvider nicht exportiert.</li></ul><p><b>Entscheidung:</b> mittel + die Stichtag-/30-s-/Jahr-Befunde werden in der Sammel-Korrektur nach Gruppe 2 behoben (gleiche Dateien wie Gruppe 2, daher erst danach).</p>
+</article>
+<article id="R-002" class="entry reviews" data-type="reviews" data-status="offen" data-time="2026-12-07T16:26:10+02:00" data-refs="T-0001">
+  <h3>R-002 · Gesamt-Review: Backup, Migrationen, JNI, Playlists, Ger&#228;te-Sync</h3>
+  <time datetime="2026-12-07T16:26:10+02:00">2026-12-07 16:26:10+02:00</time>
+  <p><b>Rolle:</b> reviewer (nur gelesen). Kritisch: keine.</p><ul><li>hoch 1: Verschieben bei Jellyfin/Emby/Plex löscht erst alle Einträge (Verlust bei Abbruch).</li><li>hoch 2: Gerät ohne Wiedergabe überschreibt Server-Warteschlange des anderen Geräts.</li><li>mittel 3: DB-Sperre während Backup kann Haupt-Thread blockieren.</li><li>mittel 4: Nach Wiederherstellen erfährt der Dienst die Klang-Einstellungen nicht (Offload).</li><li>niedrig 5-8: unlesbare Zeilen fallen still weg; Rückblicke aus Testdaten im Backup; Übernehmen kann losspielen; Aufräumen löscht Backups anderer Geräte.</li><li>ohne Befund: Migrationen v3-v5, JNI-Signaturen, keine Zugangsdaten im Backup.</li></ul><p><b>Entscheidung:</b> alle 8 Befunde werden behoben, nach Ende des laufenden APK-Baus.</p>
+</article>
+<!-- ENTRIES-END -->
+</body>
+</html>
+
+

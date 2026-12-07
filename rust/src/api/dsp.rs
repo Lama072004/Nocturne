@@ -204,8 +204,18 @@ static CONFIG: LazyLock<RwLock<DspConfig>> = LazyLock::new(|| RwLock::new(DspCon
 /// Aktuelles Ausgabegerät. Android meldet es über die JNI-Brücke.
 static DEVICE: RwLock<Option<OutputDevice>> = RwLock::new(None);
 
-fn config_path() -> Result<PathBuf> {
+/// `pub(crate)`: Das Wiederherstellen eines Backups (`core::backup`) bereitet
+/// die neue Datei vor und macht sie erst nach der Datenbank gültig.
+pub(crate) fn config_path() -> Result<PathBuf> {
     Ok(storage::data_dir()?.join("dsp.json"))
+}
+
+/// Nach dem Wiederherstellen eines Backups: EQ-Profile & Co. übernehmen und
+/// sofort für den Audio-Thread aktivieren (wie `save_dsp_config`, nur ohne
+/// Datei – die hat `core::backup` schon geschrieben).
+pub(crate) fn replace_in_memory(config: DspConfig) {
+    *CONFIG.write().unwrap_or_else(|e| e.into_inner()) = config;
+    apply();
 }
 
 pub(crate) fn load_from_disk() -> Result<()> {

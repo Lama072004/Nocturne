@@ -4,13 +4,16 @@ import 'package:flutter/material.dart';
 
 import '../../app_state.dart';
 import '../../l10n.dart';
+import '../../l10n/edit_l10n.dart';
 import '../../l10n/search_l10n.dart';
 import '../../prefs.dart';
 import '../../src/rust/api/library.dart' as rust;
 import '../../src/rust/api/local.dart' as local;
 import '../../src/rust/api/models.dart';
+import '../selection.dart';
 import '../widgets/album_widgets.dart';
 import '../widgets/async_view.dart';
+import '../widgets/context_menu.dart' show TrackMenuExtra;
 import '../widgets/profile_button.dart';
 import '../widgets/track_tile.dart';
 import 'track_list_screen.dart';
@@ -61,6 +64,10 @@ class _SearchScreenState extends State<SearchScreen> {
   /// inzwischen eine neuere gestartet wurde.
   int _requestId = 0;
 
+  /// Auswahlmodus für die gefundenen Titel. Positionen beziehen sich auf
+  /// die VOLLE Trefferliste; neue Treffer beenden die Auswahl.
+  final _selection = TrackSelection();
+
   /// Genres einmalig laden (lokale Kopie; leer, wenn sie fehlt).
   late final Future<List<local.GenreCount>> _genres = _loadGenres();
 
@@ -78,10 +85,16 @@ class _SearchScreenState extends State<SearchScreen> {
     super.initState();
     // Falls der Schlüssel noch nicht im Speicher ist, nachladen.
     Prefs.instance.load(_kRecentKey);
+    _selection.addListener(_onSelection);
   }
+
+  void _onSelection() => setState(() {});
 
   @override
   void dispose() {
+    _selection
+      ..removeListener(_onSelection)
+      ..dispose();
     _debounce?.cancel();
     _controller.dispose();
     _focus.dispose();
@@ -164,6 +177,8 @@ class _SearchScreenState extends State<SearchScreen> {
       ];
     }
 
+    // Neue Treffer: Die angekreuzten Positionen stimmen nicht mehr.
+    _selection.stop();
     setState(() {
       _tracks = merge<Track>(a?.tracks, b?.tracks, (t) => t.id);
       _albums = merge<Album>(a?.albums, b?.albums, (t) => t.id);
@@ -198,61 +213,77 @@ class _SearchScreenState extends State<SearchScreen> {
     final l = L.of(context);
     final theme = Theme.of(context);
     final hasText = _controller.text.isNotEmpty;
+    final selecting = _selection.active;
 
-    return Scaffold(
-      appBar: AppBar(
-        leading: const ProfileButton(),
-        leadingWidth: 60,
-        titleSpacing: 0,
-        title: Padding(
-          padding: const EdgeInsets.only(right: 16),
-          child: TextField(
-            controller: _controller,
-            focusNode: _focus,
-            textInputAction: TextInputAction.search,
-            onChanged: _onChanged,
-            // Tastatur bestätigt: Begriff merken und ohne Wartezeit suchen.
-            onSubmitted: (v) {
-              _debounce?.cancel();
-              final q = v.trim();
-              if (q.isEmpty) return;
-              _search(q);
-              _rememberQuery();
-            },
-            decoration: InputDecoration(
-              hintText: l.searchHint,
-              filled: true,
-              fillColor: theme.colorScheme.surfaceContainerHigh,
-              isDense: true,
-              contentPadding: const EdgeInsets.symmetric(vertical: 12),
-              prefixIcon: const Icon(Icons.search),
-              suffixIcon: hasText
-                  ? IconButton(
-                      icon: const Icon(Icons.close),
-                      tooltip: l.searchClearField,
-                      onPressed: () {
-                        _controller.clear();
-                        _onChanged('');
-                        _focus.requestFocus();
-                      },
-                    )
-                  : null,
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(28),
-                borderSide: BorderSide.none,
+    return PopScope(
+      // Zurück-Taste beendet zuerst die Auswahl.
+      canPop: !selecting,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _selection.stop();
+      },
+      child: Scaffold(
+        bottomNavigationBar: selecting
+            ? SelectionActionBar(
+                selection: _selection,
+                tracks: () => _selection.pick(_tracks),
+              )
+            : null,
+        appBar: selecting
+            ? selectionAppBar(context, _selection, _tracks.length)
+            : AppBar(
+                leading: const ProfileButton(),
+                leadingWidth: 60,
+                titleSpacing: 0,
+                title: Padding(
+                  padding: const EdgeInsets.only(right: 16),
+                  child: TextField(
+                    controller: _controller,
+                    focusNode: _focus,
+                    textInputAction: TextInputAction.search,
+                    onChanged: _onChanged,
+                    // Tastatur bestätigt: Begriff merken und ohne Wartezeit suchen.
+                    onSubmitted: (v) {
+                      _debounce?.cancel();
+                      final q = v.trim();
+                      if (q.isEmpty) return;
+                      _search(q);
+                      _rememberQuery();
+                    },
+                    decoration: InputDecoration(
+                      hintText: l.searchHint,
+                      filled: true,
+                      fillColor: theme.colorScheme.surfaceContainerHigh,
+                      isDense: true,
+                      contentPadding: const EdgeInsets.symmetric(vertical: 12),
+                      prefixIcon: const Icon(Icons.search),
+                      suffixIcon: hasText
+                          ? IconButton(
+                              icon: const Icon(Icons.close),
+                              tooltip: l.searchClearField,
+                              onPressed: () {
+                                _controller.clear();
+                                _onChanged('');
+                                _focus.requestFocus();
+                              },
+                            )
+                          : null,
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(28),
+                        borderSide: BorderSide.none,
+                      ),
+                    ),
+                  ),
+                ),
+                // Dünne Fortschrittsleiste unter der AppBar, solange gesucht wird.
+                bottom: PreferredSize(
+                  preferredSize: const Size.fromHeight(3),
+                  child: _loading
+                      ? const LinearProgressIndicator(minHeight: 3)
+                      : const SizedBox(height: 3),
+                ),
               ),
-            ),
-          ),
-        ),
-        // Dünne Fortschrittsleiste unter der AppBar, solange gesucht wird.
-        bottom: PreferredSize(
-          preferredSize: const Size.fromHeight(3),
-          child: _loading
-              ? const LinearProgressIndicator(minHeight: 3)
-              : const SizedBox(height: 3),
-        ),
+        body: _query.isEmpty ? _buildStart(l) : _buildResults(l),
       ),
-      body: _query.isEmpty ? _buildStart(l) : _buildResults(l),
     );
   }
 
@@ -262,7 +293,10 @@ class _SearchScreenState extends State<SearchScreen> {
     return ListenableBuilder(
       listenable: Prefs.instance,
       builder: (context, _) {
-        final recent = Prefs.instance.getList(_kRecentKey).take(_kMaxRecent).toList();
+        final recent = Prefs.instance
+            .getList(_kRecentKey)
+            .take(_kMaxRecent)
+            .toList();
         return FutureBuilder<List<local.GenreCount>>(
           future: _genres,
           builder: (context, snap) {
@@ -275,14 +309,19 @@ class _SearchScreenState extends State<SearchScreen> {
                   _Header(
                     l.searchRecent,
                     trailing: TextButton(
-                      onPressed: () => Prefs.instance.setList(_kRecentKey, const []),
+                      onPressed: () =>
+                          Prefs.instance.setList(_kRecentKey, const []),
                       child: Text(l.searchClearAll),
                     ),
                   ),
                   for (final q in recent)
                     ListTile(
                       leading: const Icon(Icons.history),
-                      title: Text(q, maxLines: 1, overflow: TextOverflow.ellipsis),
+                      title: Text(
+                        q,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                       onTap: () => _setQueryAndSearch(q),
                       trailing: IconButton(
                         icon: const Icon(Icons.close),
@@ -322,7 +361,9 @@ class _SearchScreenState extends State<SearchScreen> {
     final empty = _tracks.isEmpty && _albums.isEmpty && _artists.isEmpty;
 
     // Bei "Alle" nur die ersten 6 Titel; "Alle anzeigen" wechselt zum Chip.
-    final visibleTracks = _filter == _Filter.all ? _tracks.take(6).toList() : _tracks;
+    final visibleTracks = _filter == _Filter.all
+        ? _tracks.take(6).toList()
+        : _tracks;
 
     return Column(
       children: [
@@ -346,20 +387,29 @@ class _SearchScreenState extends State<SearchScreen> {
                     : EmptyHint(
                         icon: Icons.search_off,
                         text: l.searchNoResults(_query),
-                        detail: AppState.instance.offline.value ? l.searchOfflineNote : null,
+                        detail: AppState.instance.offline.value
+                            ? l.searchOfflineNote
+                            : null,
                       ))
               : ListView(
-                  keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+                  keyboardDismissBehavior:
+                      ScrollViewKeyboardDismissBehavior.onDrag,
                   children: [
                     if (showTracks && _tracks.isNotEmpty) ...[
                       _Header(
                         l.tracks,
                         trailing: _filter == _Filter.all && _tracks.length > 6
                             ? TextButton(
-                                onPressed: () => setState(() => _filter = _Filter.tracks),
+                                onPressed: () =>
+                                    setState(() => _filter = _Filter.tracks),
                                 child: Text(l.searchShowAll),
                               )
-                            : null,
+                            : _selection.active
+                            ? null
+                            : TextButton(
+                                onPressed: () => _selection.start(),
+                                child: Text(l.select),
+                              ),
                       ),
                       for (var i = 0; i < visibleTracks.length; i++)
                         TrackTile(
@@ -368,19 +418,42 @@ class _SearchScreenState extends State<SearchScreen> {
                             _rememberQuery();
                             // Die ganze Trefferliste (nicht nur die sichtbaren
                             // 6) läuft ab dem angetippten Titel.
-                            AppState.instance.player.playContext(_tracks, i, name: l.search);
+                            AppState.instance.player.playContext(
+                              _tracks,
+                              i,
+                              name: l.search,
+                            );
                           },
+                          // `i` ist zugleich die Position in `_tracks`
+                          // (sichtbar sind die ersten Treffer).
+                          selected: _selection.active
+                              ? _selection.isSelected(i)
+                              : null,
+                          onSelectToggle: () => _selection.toggle(i),
+                          menuExtras: [
+                            TrackMenuExtra(
+                              icon: Icons.checklist,
+                              label: l.select,
+                              onTap: () => _selection.start(i),
+                            ),
+                          ],
                         ),
                     ],
                     if (showAlbums && _albums.isNotEmpty) ...[
                       _Header(l.albums),
                       for (final a in _albums)
-                        _TapSpy(onTap: _rememberQuery, child: AlbumRow(album: a)),
+                        _TapSpy(
+                          onTap: _rememberQuery,
+                          child: AlbumRow(album: a),
+                        ),
                     ],
                     if (showArtists && _artists.isNotEmpty) ...[
                       _Header(l.artists),
                       for (final a in _artists)
-                        _TapSpy(onTap: _rememberQuery, child: ArtistRow(artist: a)),
+                        _TapSpy(
+                          onTap: _rememberQuery,
+                          child: ArtistRow(artist: a),
+                        ),
                     ],
                     const SizedBox(height: 24),
                   ],
@@ -415,7 +488,9 @@ class _Header extends StatelessWidget {
         Expanded(
           child: Text(
             text,
-            style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold),
+            style: Theme.of(
+              context,
+            ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold),
           ),
         ),
         if (trailing != null) trailing!,
@@ -519,7 +594,10 @@ class _GenreGrid extends StatelessWidget {
                   g.name,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.bold,
+                  ),
                 ),
                 Text(
                   l.songs(g.trackCount),

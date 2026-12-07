@@ -3,6 +3,10 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+/// Media-ID eines Radiosenders im Player: `station:<id>`. Vertrag mit Rust
+/// (`api::stations::MEDIA_PREFIX`) und Kotlin (`LiveRadio.PREFIX`).
+const kStationPrefix = 'station:';
+
 /// Ein Eintrag, wie ihn der native Player (Media3/ExoPlayer) braucht.
 ///
 /// `entryId` ist die eindeutige ID des Warteschlangen-Eintrags (aus Rust),
@@ -21,6 +25,7 @@ class NativeQueueItem {
     this.albumGain,
     this.trackPeak,
     this.albumPeak,
+    this.stationId,
   });
 
   final String entryId;
@@ -47,6 +52,10 @@ class NativeQueueItem {
   final double? trackPeak;
   final double? albumPeak;
 
+  /// Nur bei Radiosendern gesetzt (dann ist [songId] leer und [title] der
+  /// Sendername). Android spielt den Eintrag als Live-Stream.
+  final String? stationId;
+
   Map<String, Object?> toMap() => {
     'entryId': entryId,
     'songId': songId,
@@ -58,6 +67,7 @@ class NativeQueueItem {
     'albumGain': albumGain,
     'trackPeak': trackPeak,
     'albumPeak': albumPeak,
+    'stationId': stationId,
   };
 }
 
@@ -72,17 +82,34 @@ class NativePlayerState {
     this.positionMs = 0,
     this.durationMs,
     this.timestampMs = 0,
+    this.count = 0,
+    this.stationName,
+    this.streamTitle,
+    this.hasError = false,
   });
 
   final bool isPlaying;
   final bool isBuffering;
   final int index;
   final String? entryId;
+
+  /// Anzahl der Einträge im Player. Wächst sie über den Stand der Oberfläche
+  /// hinaus, hat der Dienst per Autoplay Titel angehängt.
+  final int count;
   final int positionMs;
   final int? durationMs;
 
   /// Wann die Position gemessen wurde (Unix-ms).
   final int timestampMs;
+
+  /// Name des laufenden Radiosenders (nur bei Radio).
+  final String? stationName;
+
+  /// Titelangabe aus dem Stream (ICY), falls der Sender eine schickt.
+  final String? streamTitle;
+
+  /// Der Player ist an einem Fehler stehen geblieben.
+  final bool hasError;
 
   /// Aktuelle Position, hochgerechnet aus dem letzten Schnappschuss.
   ///
@@ -109,6 +136,10 @@ class NativePlayerState {
         positionMs: (m['positionMs'] as num?)?.toInt() ?? 0,
         durationMs: (m['durationMs'] as num?)?.toInt(),
         timestampMs: (m['timestampMs'] as num?)?.toInt() ?? 0,
+        count: (m['count'] as num?)?.toInt() ?? 0,
+        stationName: m['stationName'] as String?,
+        streamTitle: m['streamTitle'] as String?,
+        hasError: m['error'] as bool? ?? false,
       );
 }
 
@@ -128,15 +159,18 @@ class NativePlayer {
       .map((e) => NativePlayerState.fromMap(e as Map<Object?, Object?>))
       .asBroadcastStream();
 
-  /// Ersetzt die komplette Playlist und startet bei [index].
+  /// Ersetzt die komplette Playlist und startet bei [index] an Stelle
+  /// [position] (Standard: Anfang). [play] = false lädt nur, ohne zu spielen.
   Future<void> setQueue(
     List<NativeQueueItem> items,
     int index, {
     bool play = true,
+    Duration position = Duration.zero,
   }) => _methods.invokeMethod('setQueue', {
     'items': items.map((e) => e.toMap()).toList(),
     'index': index,
     'play': play,
+    'positionMs': position.inMilliseconds,
   });
 
   /// Aktualisiert die Playlist, ohne den laufenden Titel zu unterbrechen.

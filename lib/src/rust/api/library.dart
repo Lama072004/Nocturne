@@ -7,7 +7,7 @@ import '../frb_generated.dart';
 import 'models.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `client`, `connect`, `current_stream_quality`, `plex_token`, `restore_session`, `session_path`, `stream_url`
+// These functions are ignored because they are not marked as `pub`: `client`, `connect`, `current_stream_quality`, `is_offline`, `plex_token`, `restore_session`, `session_path`, `stream_url`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `eq`, `fmt`
 
 /// Meldet sich an einem Server an und merkt sich die Verbindung.
@@ -90,6 +90,11 @@ Future<void> setStarred({
 );
 
 /// Songtext zu einem Titel. `None`, wenn der Server keinen hat.
+///
+/// Roadmap Punkt 9 („Songtexte offline“): Für heruntergeladene Titel liegt
+/// der Text in der Datenbank (mit Zeitstempeln) und kommt von dort – sofort
+/// und auch ohne Netz. Nur wenn dort nichts liegt, wird der Server gefragt;
+/// ist der Titel heruntergeladen, wird das Ergebnis gleich gespeichert.
 Future<Lyrics?> lyrics({required String songId}) =>
     RustLib.instance.api.crateApiLibraryLyrics(songId: songId);
 

@@ -12,6 +12,8 @@ import '../widgets/context_menu.dart';
 import '../widgets/cover.dart';
 import '../widgets/mini_player.dart';
 import '../widgets/progress.dart';
+import '../widgets/radio_player_view.dart';
+import '../widgets/star_rating.dart';
 import '../widgets/track_tile.dart';
 import 'equalizer_screen.dart';
 import 'lyrics_screen.dart';
@@ -23,6 +25,8 @@ import 'queue_screen.dart';
 /// Steuerung, untere Leiste. Das Wichtige (Steuerung, Fortschritt) liegt in
 /// der unteren Hälfte, damit man es einhändig erreicht. Bei wenig Platz
 /// schrumpft nur das Cover, nie die Bedienelemente.
+///
+/// Läuft ein Radiosender, zeigt er stattdessen die [RadioPlayerView].
 class PlayerScreen extends StatefulWidget {
   const PlayerScreen({super.key});
 
@@ -50,6 +54,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
     super.initState();
     _player.addListener(_onPlayer);
     _onPlayer();
+    // Hörzeit des Senders frisch anzeigen (auch im Hintergrund Gehörtes).
+    if (_player.isRadio) AppState.instance.stations.loadListenTimes();
   }
 
   @override
@@ -181,7 +187,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
                 ),
               for (final m in const [5, 10, 15, 30, 45, 60])
                 ListTile(title: Text(l.minutes(m)), onTap: () => choose(m)),
-              ListTile(title: Text(l.endOfTrack), onTap: () => choose(-1)),
+              // Live hat kein Titelende.
+              if (!_player.isRadio)
+                ListTile(title: Text(l.endOfTrack), onTap: () => choose(-1)),
               // "Aus" nur anbieten, wenn überhaupt ein Timer läuft.
               if (st != null)
                 ListTile(
@@ -248,7 +256,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
           ),
         ),
         child: SafeArea(
-          child: track == null
+          child: _player.isRadio
+              ? RadioPlayerView(onSleepTimer: _showSleepTimerSheet)
+              : track == null
               ? const SizedBox.shrink()
               : Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 24),
@@ -400,6 +410,22 @@ class _PlayerScreenState extends State<PlayerScreen> {
                   overflow: TextOverflow.ellipsis,
                   style: theme.textTheme.bodyLarge?.copyWith(
                     color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              // Sterne direkt unter dem Künstler: bewerten, ohne ein Menü zu
+              // öffnen (Roadmap-Punkt 4). Klein gehalten, damit der Player
+              // auch auf kleinen Geräten nicht überläuft.
+              if (canRate(StarKind.track))
+                Transform.translate(
+                  // Die Sterne haben links eigenen Tippbereich; so stehen
+                  // sie bündig unter dem Text.
+                  offset: const Offset(-6, 0),
+                  child: LiveStarRating(
+                    key: ValueKey('rating:${track.id}'),
+                    kind: StarKind.track,
+                    id: track.id,
+                    fromServer: track.userRating,
+                    size: 18,
                   ),
                 ),
             ],
